@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "updatedOn": "2026-10-20",
+  "packages": [
+    {
+      "id": "canada-post-flat-rate-xs",
+      "carrier": "Canada Post",
+      "name": "Flat rate box \u2014 Extra small",
+      "kind": "rigidBox",
+      "publishedDimensionsCm": {
+        "length": 22.5,
+        "width": 15.5,
+        "height": 7.62
+      },
+      "dimensionBasis": "unspecified",
+      "internalDimensionsCm": null,
+      "maxPackedWeightKg": 5,
+      "fitAssessmentEnabled": false,
+      "sourceURL": "https://www.canadapost-postescanada.ca/cpc/en/personal/stamps-and-packaging/flat-rate-box.page",
+      "checkedOn": "2026-10-20"
+    },
+    {
+      "id": "canada-post-flat-rate-s-2026",
+      "carrier": "Canada Post",
+      "name": "Flat rate box \u2014 Small (2026)",
+      "kind": "rigidBox",
+      "publishedDimensionsCm": {
+        "length": 32,
+        "width": 24,
+        "height": 8
+      },
+      "dimensionBasis": "unspecified",
+      "internalDimensionsCm": null,
+      "maxPackedWeightKg": 5,
+      "fitAssessmentEnabled": false,
+      "sourceURL": "https://www.canadapost-postescanada.ca/cpc/en/personal/stamps-and-packaging/flat-rate-box.page",
+      "checkedOn": "2026-10-20"
+    },
+    {
+      "id": "canada-post-flat-rate-m",
+      "carrier": "Canada Post",
+      "name": "Flat rate box \u2014 Medium",
+      "kind": "rigidBox",
+      "publishedDimensionsCm": {
+        "length": 37.9,
+        "width": 26,
+        "height": 12
+      },
+      "dimensionBasis": "unspecified",
+      "internalDimensionsCm": null,
+      "maxPackedWeightKg": 5,
+      "fitAssessmentEnabled": false,
+      "sourceURL": "https://www.canadapost-postescanada.ca/cpc/en/personal/stamps-and-packaging/flat-rate-box.page",
+      "checkedOn": "2026-10-20"
+    },
+    {
+      "id": "canada-post-flat-rate-l",
+      "carrier": "Canada Post",
+      "name": "Flat rate box \u2014 Large",
+      "kind": "rigidBox",
+      "publishedDimensionsCm": {
+        "length": 40.3,
+        "width": 29.8,
+        "height": 18.7
+      },
+      "dimensionBasis": "unspecified",
+      "internalDimensionsCm": null,
+      "maxPackedWeightKg": 5,
+      "fitAssessmentEnabled": false,
+      "sourceURL": "https://www.canadapost-postescanada.ca/cpc/en/personal/stamps-and-packaging/flat-rate-box.page",
+      "checkedOn": "2026-10-20"
+    }
+  ]
+}

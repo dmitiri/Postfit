@@ -1,0 +1,10 @@
+{
+  "hosting": {
+    "public": "public",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "headers": [{"source": "/v1/**", "headers": [
+      {"key": "Cache-Control", "value": "public, max-age=300"},
+      {"key": "X-Content-Type-Options", "value": "nosniff"}
+    ]}]
+  }
+}

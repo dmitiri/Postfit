@@ -1,0 +1,14 @@
+# Local Xcode state and build output
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+
+# Local archives and credentials
+*.zip
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
