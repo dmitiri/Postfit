@@ -155,7 +155,6 @@ struct SavedMeasurementsView: View {
                             savedMeasurements.togglePin(item)
                             showActionToast(willBePinned ? "Measurement pinned" : "Measurement unpinned")
                         },
-                        addTracking: { addTracking(item) },
                         unit: unit
                     )
                 }
@@ -411,6 +410,7 @@ private struct SavedMeasurementsList: View {
                         useMeasurement: {
                             useMeasurement(item)
                         },
+                        addTracking: { addTracking(item) },
                         unit: unit
                     )
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
