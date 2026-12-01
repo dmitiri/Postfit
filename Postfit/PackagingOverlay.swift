@@ -15,7 +15,7 @@ struct PackagingOverlay: View {
     @State private var reset = UUID()
     @State private var previewPackage: PackageOption?
     @State private var placementRequest: UUID? = UUID()
-    @State private var message = ""
+    @State private var message = "Tap a table or floor to place the box."
     @State private var allowed = false
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .body) private var panelHeight = 240.0

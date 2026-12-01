@@ -439,7 +439,8 @@ import Observation
             objectBoundary = []
             edgePoints = []
             draw(footprint)
-            message = "Refining size. Save when the box covers your whole item."
+            // Freeze the accepted dimensions and world anchor while camera tracking continues.
+            lockMeasurement()
         case .measuringWithoutReading:
             if reading != nil {
                 message = update.guidance?.message ?? "Last estimate shown. Check the box covers your whole item."

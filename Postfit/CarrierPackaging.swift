@@ -254,7 +254,7 @@ private struct CategoryCameraPreview: View {
     let category: ShippingCategory
     @State private var size: Dimensions
     @State private var placementRequest = UUID()
-    @State private var message = "Finding the floor…"
+    @State private var message = "Tap a table or floor to place the box."
     @State private var cameraAllowed = false
     @State private var permissionChecked = false
 

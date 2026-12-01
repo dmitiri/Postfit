@@ -125,24 +125,6 @@ struct ContentView: View {
     }
     private var measurementMenu: some View {
         Menu {
-            Button("Box Scan", systemImage: "viewfinder") {
-                legacyAuto = false
-                pointsMode = false
-                homeScan = false
-                editing = false
-                tab = "Measure"
-                manual = false
-                automatic = true
-            }
-            Button("Auto · all shapes", systemImage: "viewfinder") {
-                legacyAuto = true
-                pointsMode = false
-                homeScan = false
-                editing = false
-                tab = "Measure"
-                manual = false
-                automatic = true
-            }
             Button("Points", systemImage: "ruler") {
                 editing = false
                 tab = "Measure"

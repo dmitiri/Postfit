@@ -10,7 +10,13 @@ struct GuidedScanner: View {
     @State private var allowed = false
     @State private var checked = false
     @State private var adjusting = false
+    @State private var adjustmentCategory: ShippingCategory?
+    @State private var sizeLimitMessage: String?
     @State private var showBoundsGuide = true
+    @State private var resultCard = 0
+    @State private var draggingCards = false
+    @State private var resultCardHeight: CGFloat = 150
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -82,10 +88,72 @@ struct GuidedScanner: View {
         .overlay(alignment: .bottom) {
             if allowed && AutomaticScanner.supported {
                 VStack(spacing: 12) {
-                    if !adjusting, scanner.stage == .result, let size = scanner.reading, scanner.carrier == .canadaPost {
-                        ScanCategoryNotice(size: size)
-                    } else if !adjusting, scanner.stage == .result, let size = scanner.reading {
-                        carrierRecommendation(size: size)
+                    if !adjusting, scanner.stage == .result, let size = scanner.reading {
+                        TabView(selection: $resultCard) {
+                            Group {
+                                if scanner.carrier == .canadaPost {
+                                    ScanCategoryNotice(size: size)
+                                } else {
+                                    carrierRecommendation(size: size)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(GeometryReader { geometry in
+                                Color.clear.preference(key: ResultCardHeight.self, value: geometry.size.height)
+                            })
+                            .tag(0)
+
+                            HStack(spacing: 16) {
+                                Image(systemName: "shippingbox")
+                                    .font(.largeTitle)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Keep your item protected").font(.headline)
+                                    Text("Bubble wrap, cardboard and other protection may require a larger package.")
+                                        .font(.subheadline)
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(Color(red: 43 / 255, green: 48 / 255, blue: 56 / 255), in: RoundedRectangle(cornerRadius: 22))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(GeometryReader { geometry in
+                                Color.clear.preference(key: ResultCardHeight.self, value: geometry.size.height)
+                            })
+                            .tag(1)
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .frame(height: resultCardHeight)
+                        .onPreferenceChange(ResultCardHeight.self) { height in
+                            if height > 0 { resultCardHeight = height }
+                        }
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(DragGesture(minimumDistance: 15)
+                            .onChanged { _ in draggingCards = true }
+                            .onEnded { gesture in
+                                let horizontal = gesture.translation.width
+                                if abs(horizontal) > 30 && abs(horizontal) > abs(gesture.translation.height) {
+                                    // Either direction returns to the other card, including at the page ends.
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                                        resultCard = resultCard == 0 ? 1 : 0
+                                    }
+                                }
+                                draggingCards = false
+                            })
+                        .accessibilityAction(named: "Show other card") {
+                            resultCard = resultCard == 0 ? 1 : 0
+                        }
+                        .task(id: "\(resultCard)-\(draggingCards)-\(scanner.carrier.rawValue)-\(phase)") {
+                            guard !draggingCards, phase == .active else { return }
+                            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                            guard !Task.isCancelled else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
+                                resultCard = resultCard == 0 ? 1 : 0
+                            }
+                        }
+                        .onAppear { resultCard = 0 }
+
                     }
                     VStack(spacing: 8) {
                     Picker("Carrier", selection: $scanner.carrier) {
@@ -110,18 +178,42 @@ struct GuidedScanner: View {
                                     Spacer()
                                     Text("\(axis.value(in: reading).formatted(.number.precision(.fractionLength(0...2)))) cm")
                                 }.font(.caption)
+                                let maximum = adjustmentCategory.map {
+                                    ShippingLimits.sliderMaximum(axis, size: reading, category: $0)
+                                } ?? max(100, axis.value(in: reading))
                                 Slider(value: Binding(
                                     get: { axis.value(in: scanner.reading ?? reading) },
-                                    set: { scanner.adjust(to: axis.replacing(in: scanner.reading ?? reading, with: $0)) }
-                                ), in: 0.1...max(100, axis.value(in: reading)))
+                                    set: { value in
+                                        scanner.adjust(to: axis.replacing(in: scanner.reading ?? reading, with: min(maximum, value)))
+                                        sizeLimitMessage = value >= maximum - 0.001
+                                            ? adjustmentCategory.map { ShippingLimits.limitMessage(for: $0) } : nil
+                                    }
+                                ), in: 0.1...max(0.1001, maximum))
+                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                                    if gesture.translation.width > 0,
+                                       axis.value(in: scanner.reading ?? reading) >= maximum - 0.001,
+                                       let adjustmentCategory {
+                                        sizeLimitMessage = ShippingLimits.limitMessage(for: adjustmentCategory)
+                                    }
+                                })
                                 .accessibilityLabel(axis.rawValue)
                             }
                         }
                     }
+                    if adjusting, let sizeLimitMessage {
+                        Text(sizeLimitMessage).font(.subheadline).foregroundStyle(.orange)
+                    }
                     HStack {
                         Button("Reset") { adjusting = false; scanner.reset() }.buttonStyle(DarkActionButtonStyle())
                         if scanner.stage == .result, let reading = scanner.reading {
-                            Button(adjusting ? "Done" : "Adjust dimensions") { scanner.lockMeasurement(); withAnimation { adjusting.toggle() } }.buttonStyle(DarkActionButtonStyle())
+                            Button(adjusting ? "Done" : "Adjust dimensions") { scanner.lockMeasurement()
+                                if !adjusting {
+                                    adjustmentCategory = scanner.carrier == .canadaPost
+                                        ? ShippingCategory.allCases.first { ShippingLimits.withinMaximum(reading, category: $0) }
+                                        : nil
+                                }
+                                sizeLimitMessage = nil
+                                withAnimation { adjusting.toggle() } }.buttonStyle(DarkActionButtonStyle())
                             Button("Save", systemImage: "bookmark") { scanner.lockMeasurement(); complete(reading) }
                                 .buttonStyle(ScanSaveButtonStyle())
                         }
@@ -165,6 +257,13 @@ struct GuidedScanner: View {
 
 }
 
+private struct ResultCardHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct ScanSaveButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -181,8 +280,10 @@ private struct ScanCategoryNotice: View {
     private var category: ShippingCategory? {
         ShippingCategory.allCases.first { ShippingLimits.withinMaximum(size, category: $0) }
     }
+    private var needsThicknessCheck: Bool { ShippingLimits.needsOversizedThicknessCheck(size) }
     private var title: String {
-        switch category {
+        if needsThicknessCheck { return "Near Oversized limit" }
+        return switch category {
         case .letter: "Lettermail"
         case .oversized: "Oversized"
         case .parcel: "Parcel"
@@ -191,12 +292,15 @@ private struct ScanCategoryNotice: View {
     }
     var body: some View {
         HStack(spacing: 16) {
-            Image(category == .letter ? "PackagingLettermail0" : category == .oversized ? "PackagingOversized0" : "PackagingParcel0")
+            Image(category == .letter ? "PackagingLettermail0" : (category == .oversized || needsThicknessCheck) ? "PackagingOversized0" : "PackagingParcel0")
                 .resizable().scaledToFit().frame(width: 60, height: 60)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Based on size").font(.subheadline)
                 Text(title).font(.title2.bold())
+                if needsThicknessCheck {
+                    Text("Check packed thickness").font(.subheadline)
+                }
             }
             Spacer()
             Button { showingDetails = true } label: {
@@ -208,8 +312,12 @@ private struct ScanCategoryNotice: View {
         .alert(title, isPresented: $showingDetails) {
             Button("OK", role: .cancel) { }
         } message: {
-            Text((category?.limitsLabel ?? "Exceeds Canada Post domestic parcel size limits.")
-                 + "\nSize estimate only. Packed weight and contents still need checking.")
+            if needsThicknessCheck {
+                Text("The scan is slightly above the 2 cm thickness limit. Check the finished package with a ruler, then correct the thickness using Adjust dimensions if needed. Oversized requires no more than 38 × 27 × 2 cm and 500 g packed. If it is truly thicker than 2 cm, use Parcel.")
+            } else {
+                Text((category?.limitsLabel ?? "Exceeds Canada Post domestic parcel size limits.")
+                     + "\nSize estimate only. Packed weight and contents still need checking.")
+            }
         }
     }
 }

@@ -70,26 +70,36 @@ enum ShippingLimits {
         }
     }
 
+    /// UI review band, not a carrier allowance or a claim about sensor accuracy.
+    static func needsOversizedThicknessCheck(_ size: Dimensions) -> Bool {
+        guard size.valid else { return false }
+        let sides = size.axes.sorted(by: >)
+        return sides[0] <= 38 && sides[1] <= 27
+            && sides[2] > 2 && sides[2] <= 2.3
+    }
+
     static func sliderMaximum(_ axis: ShippingAxis, size: Dimensions, category: ShippingCategory) -> Double {
-        if category != .parcel {
-            let maxSize = category == .letter
-                ? Dimensions(length: 24.5, width: 15.6, height: 0.5)
-                : Dimensions(length: 38, width: 27, height: 2)
-            return axis.value(in: maxSize)
-        }
-        // Girth couples all three axes. Find the largest legal value without altering the others.
+        // Preserve scanned orientation and respect coupled parcel girth.
         var lower = 0.1
-        var upper = 200.0
-        if withinMaximum(axis.replacing(in: size, with: upper), category: .parcel) {
+        var upper = category == .letter ? 24.5 : category == .oversized ? 38.0 : 200.0
+        if withinMaximum(axis.replacing(in: size, with: upper), category: category) {
             return upper
         }
         for _ in 0..<50 {
             let middle = (lower + upper) / 2
-            if withinMaximum(axis.replacing(in: size, with: middle), category: .parcel) {
+            if withinMaximum(axis.replacing(in: size, with: middle), category: category) {
                 lower = middle
             } else { upper = middle }
         }
         return max(0.1, floor(lower * 10) / 10)
+    }
+
+    static func limitMessage(for category: ShippingCategory) -> String {
+        switch category {
+        case .letter: "Too big for Lettermail, use Oversized."
+        case .oversized: "Too big for Oversized, use Parcel."
+        case .parcel: "Too big for Canada Post Parcel. Use another shipping service."
+        }
     }
 
     static func result(size: Dimensions, grams: Double?, category: ShippingCategory) -> String {

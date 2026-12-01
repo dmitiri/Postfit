@@ -29,7 +29,7 @@ struct SupplyCameraDetails: View {
     @State private var width = ""
     @State private var height = ""
     @State private var allowed = false
-    @State private var message = ""
+    @State private var message = "Tap a table or floor to place the box."
     @State private var request = UUID()
     private var dimensions: Dimensions? {
         let values = [length, width, height].compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }

@@ -10,7 +10,7 @@ struct PackagePreview: View {
     @State private var allowed = false
     @State private var checked = false
     @State private var reset = UUID()
-    @State private var message = "Move your phone slowly to find a table or floor. Tap to place the box."
+    @State private var message = "Tap a table or floor to place the box."
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -127,20 +127,21 @@ struct BoxARView: UIViewRepresentable {
         tap.require(toFail: pan)
         tap.require(toFail: twist)
         for gesture in [tap, pan, twist] { view.addGestureRecognizer(gesture) }
+        Task { @MainActor in
+            context.coordinator.message.wrappedValue = "Tap a table or floor to place the box."
+        }
         return view
     }
     func updateUIView(_ uiView: ARView, context: Context) {
         if let placementRequest, context.coordinator.placementRequest != placementRequest {
             context.coordinator.placementRequest = placementRequest
-            context.coordinator.pendingPlacement = true
+            context.coordinator.resetPlacement()
         }
         if context.coordinator.dimensions != dimensions || context.coordinator.carrier != carrier {
             context.coordinator.carrier = carrier
             context.coordinator.dimensions = dimensions
             context.coordinator.rebuildBox()
         }
-        // The frame delegate retries while AR is still finding the floor.
-        context.coordinator.placeAutomatically()
     }
     static func dismantleUIView(_ uiView: ARView, coordinator: Coordinator) { uiView.session.pause(); uiView.session.delegate = nil }
     @MainActor final class Coordinator: NSObject, ARSessionDelegate, UIGestureRecognizerDelegate {
@@ -151,8 +152,6 @@ struct BoxARView: UIViewRepresentable {
         var dragState = BoxDragState()
         var placementHeight: Float?
         var placementRequest: UUID?
-        var pendingPlacement = false
-        var lastPlacementAttempt: TimeInterval = 0
         var dimensions: Dimensions
         var carrier: ShippingCarrier
         var message: Binding<String>
@@ -168,7 +167,6 @@ struct BoxARView: UIViewRepresentable {
 
         private func place(at p: SIMD4<Float>) {
             guard let view else { return }
-            pendingPlacement = false
             view.scene.anchors.removeAll()
             // Keep the preview level even when an estimated surface is slightly tilted.
             let anchor = AnchorEntity(world: SIMD3<Float>(p.x, p.y, p.z))
@@ -187,40 +185,14 @@ struct BoxARView: UIViewRepresentable {
             message.wrappedValue = ""
         }
 
-        func placeAutomatically() {
-            guard pendingPlacement, let view,
-                  let frame = view.session.currentFrame,
-                  case .normal = frame.camera.trackingState,
-                  view.bounds.width > 0, view.bounds.height > 0 else { return }
-            guard frame.timestamp - lastPlacementAttempt > 0.15 else { return }
-            lastPlacementAttempt = frame.timestamp
-            let camera = frame.camera.transform.columns.3
-            // Raycast into the lower camera view, favoring classified floors.
-            // Never guess a floor height: wait for measured horizontal geometry.
-            var candidates: [ARRaycastResult] = []
-            for fraction in [0.6, 0.75, 0.9] {
-                let point = CGPoint(x: view.bounds.midX, y: view.bounds.height * fraction)
-                candidates += view.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal)
-            }
-            candidates = candidates.filter { hit in
-                let position = hit.worldTransform.columns.3
-                let distance = simd_distance(camera, position)
-                guard position.y < camera.y - 0.3, distance > 0.1, distance < 4 else { return false }
-                guard let plane = hit.anchor as? ARPlaneAnchor else { return false }
-                return plane.classification == .floor || plane.classification == .none
-            }
-            let hit = candidates.first { ($0.anchor as? ARPlaneAnchor)?.classification == .floor }
-                ?? candidates.min { $0.worldTransform.columns.3.y < $1.worldTransform.columns.3.y }
-            if let hit {
-                place(at: hit.worldTransform.columns.3)
-            } else if message.wrappedValue != "Point your camera at the floor to place the box." {
-                message.wrappedValue = "Point your camera at the floor to place the box."
-            }
-        }
-
-        nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        func resetPlacement() {
+            anchor?.removeFromParent()
+            anchor = nil
+            box = nil
+            placementHeight = nil
+            dragState = BoxDragState()
             Task { @MainActor [weak self] in
-                self?.placeAutomatically()
+                self?.message.wrappedValue = "Tap a table or floor to place the box."
             }
         }
 
@@ -258,11 +230,8 @@ struct BoxARView: UIViewRepresentable {
             Task { @MainActor in self.message.wrappedValue = "Camera session interrupted. Reset placement when you return." }
         }
         nonisolated func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
-            let normal: Bool
-            switch camera.trackingState { case .normal: normal = true; default: normal = false }
             Task { @MainActor in
-                if !normal { self.message.wrappedValue = "Tracking is limited. Move slowly in good light over a textured surface." }
-                else { self.message.wrappedValue = self.pendingPlacement ? "Point your camera at the floor to place the box." : (self.anchor == nil ? "Tap the table to place a preview." : "") }
+                self.message.wrappedValue = self.anchor == nil ? "Tap a table or floor to place the box." : ""
             }
         }
     }

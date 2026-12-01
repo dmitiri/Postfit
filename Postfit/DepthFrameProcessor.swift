@@ -164,9 +164,10 @@ nonisolated final class DepthFrameProcessor: NSObject, ARSessionDelegate, @unche
         depthWindow.removeAll { frame.timestamp - $0.time > 1.2 }
         depthWindow.append((frame.timestamp, points))
         if depthWindow.count > 4 { depthWindow.removeFirst(depthWindow.count - 4) }
+        // Preserve nearby edge samples on small items instead of merging them into 3 mm cells.
         var occupied = Set<SIMD3<Int32>>()
         let combined = depthWindow.reversed().flatMap { $0.points }.filter { point in
-            let cell = SIMD3<Int32>(Int32(floor(point.x / 0.003)), Int32(floor(point.y / 0.003)), Int32(floor(point.z / 0.003)))
+            let cell = SIMD3<Int32>(Int32(floor(point.x / 0.0015)), Int32(floor(point.y / 0.0015)), Int32(floor(point.z / 0.0015)))
             return occupied.insert(cell).inserted
         }
         guard let selection = CameraObjectMask.select(in: frame, seed: seed, points: combined) else {
@@ -271,18 +272,14 @@ nonisolated final class DepthFrameProcessor: NSObject, ARSessionDelegate, @unche
         let cy = intrinsics[2][1] * scaleY
         let cameraToWorld = frame.camera.transform
         let minimumConfidence = UInt8(ARConfidenceLevel.medium.rawValue)
-        let step = DepthPolicy.depthSampleStride
-        let projected = target.map { frame.camera.projectPoint($0, orientation: .landscapeRight, viewportSize: CGSize(width: CGFloat(width), height: CGFloat(height))) }
-        let radius = CGFloat(min(width, height)) * 0.34
 
         var points: [SIMD3<Float>] = []
-        points.reserveCapacity((width / step) * (height / step))
+        points.reserveCapacity(width * height)
         for v in 0..<height {
             let depthRow = depthBase.advanced(by: v * depthRowBytes).assumingMemoryBound(to: Float32.self)
             let confidenceRow = confidenceBase.advanced(by: v * confidenceRowBytes).assumingMemoryBound(to: UInt8.self)
             for u in 0..<width {
-                let nearTarget = projected.map { abs(CGFloat(u) - $0.x) < radius && abs(CGFloat(v) - $0.y) < radius } ?? false
-                guard nearTarget || (u.isMultiple(of: step) && v.isMultiple(of: step)) else { continue }
+                // Keep every available depth pixel; the object mask removes the surroundings.
                 guard confidenceRow[u] >= minimumConfidence else { continue }
                 let depth = depthRow[u]
                 guard depth > 0, depth < MeasurementPolicy.maximumDepthM else { continue }
