@@ -45,12 +45,12 @@ struct CarrierPackagingView: View {
     let packages: [PackageOption]
     let object: Dimensions?
     let padding: Double
+    let shipments: ShipmentStore
     /// Opens the existing Measure workflow; `true` switches it to "My packed box".
     var measure: (_ packedBox: Bool) -> Void = { _ in }
     let preview: (PackageOption) -> Void
 
     @State private var boxes = BoxStore()
-    @State private var shipments = ShipmentStore()
     @State private var editingBox: SavedBox?
     @State private var editingShipment: TrackedShipment?
     @State private var toast: String?

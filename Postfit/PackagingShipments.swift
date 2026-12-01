@@ -10,6 +10,8 @@ struct TrackedShipment: Codable, Identifiable, Equatable {
     var label = ""
     var added = Date()
     var archived = false
+    var measurementID: UUID?
+    var measurementDimensions: Dimensions?
 
     var carrier: ShippingCarrier { ShippingCarrier(rawValue: carrierName) ?? .canadaPost }
     var title: String { label.isEmpty ? "\(carrier.rawValue) package" : label }
@@ -163,6 +165,11 @@ extension View {
             .tint(.indigo)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if let dimensions = shipment.measurementDimensions {
+                Label(dimensions.label, systemImage: "ruler").font(.subheadline)
+                Text("Saved item dimensions · check final packaging").font(.caption).foregroundStyle(.secondary)
+            }
+
             Button { track(shipment) } label: { Label("Track", systemImage: "arrow.up.forward") }
                 .tint(PackagingAppearance.brand)
         }
@@ -374,6 +381,13 @@ struct ShipmentEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let dimensions = draft.measurementDimensions {
+                    Section("Saved measurement") {
+                        Text(draft.label)
+                        Text(dimensions.label).monospacedDigit()
+                        Text("Item dimensions, not a confirmed packed size.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Section("Carrier") {
                     Picker("Carrier", selection: $draft.carrierName) {
                         ForEach(ShippingCarrier.browsingOrder) { Text($0.rawValue).tag($0.rawValue) }
@@ -435,6 +449,9 @@ struct ShipmentEditor: View {
         }
         .tint(PackagingAppearance.brand)
         .presentationBackground(PackagingAppearance.background)
+        .alert("Could not save shipment", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+            Button("OK") { store.error = nil }
+        } message: { Text(store.error ?? "") }
         .presentationDetents([.medium, .large])
     }
 }
