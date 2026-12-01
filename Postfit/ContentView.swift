@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var previewRequest = UUID()
     @State private var showSave = false
     @State private var deleteItem: SavedMeasurement?
+    @State private var showSavedMeasurementFeedback = false
     @FocusState private var editing: Bool
     private func number(_ value: String) -> Double? { Double(value.replacingOccurrences(of: ",", with: ".")) }
     private var object: Dimensions? {
@@ -76,7 +77,14 @@ struct ContentView: View {
                     if tab == "Measure" {
                         manualView
                     } else if tab == "Saved" {
-                        savedView
+                        SavedMeasurementsView(
+                            savedMeasurements: saved,
+                            saveFeedback: showSavedMeasurementFeedback,
+                            useMeasurement: useSavedMeasurement,
+                            requestDelete: { deleteItem = $0 },
+                            measureObject: measureObject,
+                            dismissSaveFeedback: { showSavedMeasurementFeedback = false }
+                        )
                     } else if tab == "Profile" {
                         ProfileView()
                     } else {
@@ -85,7 +93,7 @@ struct ContentView: View {
                 }
             }
         }
-        .background(tab == "Packaging" ? PackagingAppearance.background : navy).foregroundStyle(.white)
+        .background(tab == "Packaging" || tab == "Saved" ? PackagingAppearance.background : navy).foregroundStyle(.white)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 0) {
                 nav("Packaging", icon: "shippingbox")
@@ -97,7 +105,7 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .padding(4)
             .background {
-                if tab == "Packaging" {
+                if tab == "Packaging" || tab == "Saved" {
                     Capsule().fill(PackagingAppearance.surface)
                 } else {
                     Capsule().fill(.regularMaterial)
@@ -114,7 +122,10 @@ struct ContentView: View {
             TextField("Name, e.g. Ceramic mug", text: $name)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
-                if let object, let p = number(padding), saved.save(name: name, dimensions: object, padding: p) { tab = "Saved" }
+                if let object, let p = number(padding), saved.save(name: name, dimensions: object, padding: p) {
+                    showSavedMeasurementFeedback = true
+                    tab = "Saved"
+                }
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { Text("Stored on this phone. Reopen it anytime to compare current packaging.") }
         .alert("Delete measurement?", isPresented: Binding(get: { deleteItem != nil }, set: { if !$0 { deleteItem = nil } })) {
@@ -259,46 +270,26 @@ struct ContentView: View {
             #endif
         }
     }
-    private var savedView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Saved measurements").font(.title2.bold())
-                Text("On this phone · ready for your next shipment").font(.caption).foregroundStyle(.secondary)
-                if saved.items.isEmpty {
-                    ContentUnavailableView("Room for your favourites", systemImage: "bookmark", description: Text("Save a measurement from Manual to reuse it here."))
-                    Button("Measure an object") {
-                        tab = "Measure"
-                        manual = true
-                        automatic = false
-                        packedBox = false
-                    }
-                    .buttonStyle(DarkActionButtonStyle())
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-                ForEach(saved.items) { item in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(item.name).font(.headline)
-                        Text(item.dimensions.label)
-                        Text("Padding \(item.padding.formatted()) cm per side · \(item.date.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Button("Use measurement") {
-                                length = String(item.dimensions.length); width = String(item.dimensions.width); height = String(item.dimensions.height); padding = String(item.padding)
-                                selected = .preview(name: item.name, carrier: .canadaPost, dimensions: item.dimensions)
-                                previewRequest = UUID()
-                                pointsMode = false
-                                automatic = false
-                                manual = false
-                                homeScan = false
-                                packedBox = false
-                                tab = "Measure"
-                            }.buttonStyle(DarkActionButtonStyle())
-                            Spacer()
-                            Button(role: .destructive) { deleteItem = item } label: { Image(systemName: "trash").padding(10) }.accessibilityLabel("Delete \(item.name)")
-                        }
-                    }.padding().background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-                }
-            }.padding(24)
-        }
+    private func measureObject() {
+        tab = "Measure"
+        manual = true
+        automatic = false
+        packedBox = false
+    }
+
+    private func useSavedMeasurement(_ item: SavedMeasurement) {
+        length = String(item.dimensions.length)
+        width = String(item.dimensions.width)
+        height = String(item.dimensions.height)
+        padding = String(item.padding)
+        selected = .preview(name: item.name, carrier: .canadaPost, dimensions: item.dimensions)
+        previewRequest = UUID()
+        pointsMode = false
+        automatic = false
+        manual = false
+        homeScan = false
+        packedBox = false
+        tab = "Measure"
     }
     private var packagingView: some View {
         CarrierPackagingView(packages: catalog.packages, object: valid ? object : nil,
