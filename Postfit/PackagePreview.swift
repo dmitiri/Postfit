@@ -233,6 +233,8 @@ struct BoxARView: UIViewRepresentable {
             box.orientation = simd_quatf(angle: rotation, axis: [0,1,0])
             anchor.addChild(box)
             box.addChild(makePackagingVolume(dimensions: dimensions, carrier: carrier))
+            // Lets a touch be hit-tested against the box, so embedded previews only drag when it's touched.
+            box.generateCollisionShapes(recursive: true)
         }
         @objc func rotate(_ gesture: UIRotationGestureRecognizer) {
             guard let box, let view, let frame = view.session.currentFrame,
@@ -250,6 +252,28 @@ struct BoxARView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             false
+        }
+
+        /// Inside a scrolling page, a one-finger drag only moves the box when it starts on the box;
+        /// any other swipe falls through to the page. Full-screen previews keep dragging anywhere.
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer is UIPanGestureRecognizer, let view, isInsideScrollView(view) else { return true }
+            guard let box, let hit = view.entity(at: gestureRecognizer.location(in: view)) else { return false }
+            var entity: Entity? = hit
+            while let current = entity {
+                if current === box { return true }
+                entity = current.parent
+            }
+            return false
+        }
+
+        private func isInsideScrollView(_ view: UIView) -> Bool {
+            var ancestor = view.superview
+            while let current = ancestor {
+                if current is UIScrollView { return true }
+                ancestor = current.superview
+            }
+            return false
         }
         nonisolated func session(_ session: ARSession, didFailWithError error: Error) {
             Task { @MainActor in self.message.wrappedValue = "AR interrupted. Reset placement to retry." }

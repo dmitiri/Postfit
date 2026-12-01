@@ -7,6 +7,7 @@ import AVFoundation
 enum PackagingAppearance {
     static let background = Color(white: 0.12)
     static let surface = Color(white: 0.19)
+    static let brand = Color(red: 70 / 255, green: 203 / 255, blue: 1)
 }
 
 enum ShippingCarrier: String, CaseIterable, Identifiable {
@@ -108,49 +109,7 @@ enum CarrierPackaging {
     ]
 }
 
-struct CarrierPackagingView: View {
-    let packages: [PackageOption]
-    let object: Dimensions?
-    let padding: Double
-    let preview: (PackageOption) -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    ForEach(ShippingCarrier.browsingOrder) { carrier in
-                        NavigationLink {
-                            if carrier == .canadaPost {
-                                CanadaPostCategories(packages: packages, object: object,
-                                                     padding: padding, preview: preview)
-                            } else {
-                                CarrierSizeList(carrier: carrier,
-                                                supplies: CarrierPackaging.supplies(for: carrier, catalog: packages),
-                                                object: object, padding: padding, preview: preview)
-                            }
-                        } label: {
-                            HStack(spacing: 16) {
-                                CarrierBrand(carrier: carrier)
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                            }
-                            .padding(24)
-                            .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(20)
-            }
-            .background(PackagingAppearance.background.ignoresSafeArea())
-            .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
-            .navigationTitle("Packaging")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { ShippingEstimateButton() } }
-        }
-    }
-}
-
-private struct CanadaPostCategories: View {
+struct CanadaPostCategories: View {
     let packages: [PackageOption]
     let object: Dimensions?
     let padding: Double
@@ -158,22 +117,37 @@ private struct CanadaPostCategories: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Choose a mailing category to see its limits, preview its maximum size in AR and estimate postage.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(ShippingCategory.allCases) { category in
                     NavigationLink {
                         CanadaPostCategoryDetails(category: category, packages: packages,
                                                   object: object, padding: padding, preview: preview)
                     } label: {
                         HStack(spacing: 20) {
-                            Text(category.packagingTitle)
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(category.packagingTitle)
+                                    .font(.title2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                Text(category.limitsLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("Up to \(category.weightLabel)")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             PackagingCategoryIllustration(category: category)
                                 .frame(width: 82, height: 82)
                                 .accessibilityHidden(true)
                         }
-                        .padding(.horizontal, 30)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
                         .frame(minHeight: 140)
                         .contentShape(RoundedRectangle(cornerRadius: 24))
                         .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22))
@@ -182,6 +156,7 @@ private struct CanadaPostCategories: View {
                 }
             }
             .padding(24)
+            .padding(.bottom, 88)
         }
         .background(PackagingAppearance.background.ignoresSafeArea())
         .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
@@ -189,7 +164,65 @@ private struct CanadaPostCategories: View {
     }
 }
 
-private extension ShippingCategory {
+/// The selected package or category in one horizontal row: icon, name and size, and a control to change it.
+/// Shared by the Canada Post, UPS and Purolator detail pages.
+struct PackageSelectorRow<Options: View>: View {
+    let icon: String
+    let title: String
+    let detail: String
+    @ViewBuilder let options: Options
+
+    var body: some View {
+        Menu {
+            options
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(PackagingAppearance.brand)
+                    .frame(width: 44, height: 44)
+                    .background(PackagingAppearance.brand.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(detail)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 4) {
+                    Text("Change")
+                    Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(PackagingAppearance.brand)
+                .fixedSize()
+            }
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(detail)")
+        .accessibilityHint("Double-tap to change")
+    }
+}
+
+extension ShippingCategory {
+    var selectorIcon: String {
+        switch self {
+        case .letter: "envelope.fill"
+        case .oversized: "doc.fill"
+        case .parcel: "shippingbox.fill"
+        }
+    }
+
     var packagingTitle: String {
         switch self {
         case .letter: "Lettermail"
@@ -216,24 +249,60 @@ private struct PackagingCategoryIllustration: View {
 }
 
 private struct CanadaPostCategoryDetails: View {
-    let category: ShippingCategory
+    @State private var category: ShippingCategory
     let packages: [PackageOption]
     let object: Dimensions?
     let padding: Double
     let preview: (PackageOption) -> Void
 
+    init(category: ShippingCategory, packages: [PackageOption], object: Dimensions?, padding: Double,
+         preview: @escaping (PackageOption) -> Void) {
+        _category = State(initialValue: category)
+        self.packages = packages
+        self.object = object
+        self.padding = padding
+        self.preview = preview
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ShippingEstimateButton(carrier: .canadaPost, kind: category.packagingTitle)
-                Text(category.limitsLabel).font(.title3)
-                Text("Maximum packed weight: " + category.weightLabel)
-                if let source = category.source {
-                    Link("Size and weight rules", destination: source)
+            VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 14) {
+                    PackageSelectorRow(icon: category.selectorIcon, title: category.packagingTitle,
+                                       detail: "Up to \(category.weightLabel)") {
+                        Picker("Mailing category", selection: $category) {
+                            ForEach(ShippingCategory.allCases) { Text($0.packagingTitle).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    }
+                    Divider().overlay(Color.white.opacity(0.08))
+                    Label("Size and weight limits", systemImage: "ruler")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(category.limitsLabel).font(.subheadline)
+                    Text("Maximum packed weight: " + category.weightLabel).font(.subheadline)
+                    HStack(spacing: 16) {
+                        ShippingEstimateButton(carrier: .canadaPost, kind: category.packagingTitle)
+                        if let source = category.source {
+                            Link("Size and weight rules", destination: source).font(.subheadline)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
-                CategoryCameraPreview(category: category)
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Preview the size").font(.headline)
+                    Text("Adjust within this category's limits and see it life-size.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                CategoryCameraPreview(category: category).id(category)
                 if category == .parcel {
-                    Text("Flat-rate boxes").font(.headline)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Flat-rate boxes").font(.headline)
+                        Text("Domestic shipments up to 5 kg.").font(.caption).foregroundStyle(.secondary)
+                    }
                     ForEach(CarrierPackaging.supplies(for: .canadaPost, catalog: packages)) { supply in
                         CarrierSupplyCard(supply: supply, color: .red, object: object,
                                           padding: padding, preview: preview)
@@ -317,7 +386,7 @@ private struct CategoryCameraPreview: View {
     }
 }
 
-private struct CarrierSizeList: View {
+struct CarrierSizeList: View {
     let carrier: ShippingCarrier
     let supplies: [CarrierSupply]
     let object: Dimensions?
@@ -326,21 +395,58 @@ private struct CarrierSizeList: View {
     @State private var selectedID = ""
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("Packaging", selection: $selectedID) {
-                    ForEach(supplies) { Text($0.name).tag($0.id) }
-                }.pickerStyle(.menu)
+            VStack(alignment: .leading, spacing: 20) {
                 if let supply = supplies.first(where: { $0.id == selectedID }) ?? supplies.first {
-                    Text(supply.name).font(.headline)
+                    VStack(alignment: .leading, spacing: 14) {
+                        PackageSelectorRow(icon: supply.package == nil ? "envelope.fill" : "shippingbox.fill",
+                                           title: supply.name, detail: supply.sizeLabel) {
+                            Picker("Packaging", selection: $selectedID) {
+                                ForEach(supplies) { Text($0.name).tag($0.id) }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                        Divider().overlay(Color.white.opacity(0.08))
+                        Text(supply.note).font(.caption).foregroundStyle(.secondary)
+                        verdict(for: supply).font(.subheadline)
+                        HStack(spacing: 16) {
+                            ShippingEstimateButton(carrier: carrier)
+                            if let url = URL(string: supply.source) { Link("Size details", destination: url).font(.subheadline) }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .padding(18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Preview the size").font(.headline)
+                        Text("See this packaging life-size with your camera.").font(.caption).foregroundStyle(.secondary)
+                    }
                     SupplyCameraDetails(supply: supply, carrier: carrier).id(supply.id)
-                    Text(supply.note).font(.caption)
-                    if let url = URL(string: supply.source) { Link("Size details", destination: url) }
                 }
-            }.padding(20)
+            }
+            .padding(20)
+            .padding(.bottom, 88)
         }
         .background(PackagingAppearance.background.ignoresSafeArea())
+        .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
         .navigationTitle(carrier.rawValue)
         .onAppear { if selectedID.isEmpty { selectedID = supplies.first?.id ?? "" } }
+    }
+
+    /// Same listed-dimension check as the supply cards; flat and flexible supplies have no box to check.
+    @ViewBuilder
+    private func verdict(for supply: CarrierSupply) -> some View {
+        if let package = supply.package {
+            if let object, let fit = FitCalculator.assess(object: object, package: package.dimensions, padding: padding) {
+                Label(fit.fits ? "Within listed dimensions · internal fit unverified" : "Too large for listed dimensions",
+                      systemImage: fit.fits ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(fit.fits ? carrier.color : .orange)
+            } else {
+                Label("Measure an item to compare", systemImage: "ruler").foregroundStyle(.secondary)
+            }
+        } else {
+            Label("Flat or flexible packaging · no box fit check", systemImage: "envelope").foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -362,7 +468,8 @@ private struct CarrierSupplyCard: View {
             Text(supply.note).font(.caption).foregroundStyle(.secondary)
             if let package = supply.package, let object,
                let fit = FitCalculator.assess(object: object, package: package.dimensions, padding: padding) {
-                Text(fit.fits ? "Within listed dimensions · internal fit unverified" : "Too large for listed dimensions")
+                Label(fit.fits ? "Within listed dimensions · internal fit unverified" : "Too large for listed dimensions",
+                      systemImage: fit.fits ? "checkmark.circle.fill" : "xmark.circle.fill")
                     .font(.subheadline).foregroundStyle(fit.fits ? color : .orange)
             }
             HStack {
