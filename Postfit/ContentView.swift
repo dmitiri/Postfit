@@ -19,6 +19,8 @@ struct ContentView: View {
     @State private var width = ""
     @State private var height = ""
     @State private var padding = "0.5"
+    @AppStorage("measure.defaultPadding") private var defaultPadding = 0.5
+    @AppStorage("shipping.preferredCarrier") private var preferredCarrier = ShippingCarrier.canadaPost
     @State private var name = ""
     @State private var selected: PackageOption?
     @State private var previewRequest = UUID()
@@ -78,7 +80,7 @@ struct ContentView: View {
                     } else if tab == "Saved" {
                         savedView
                     } else if tab == "Profile" {
-                        ProfileView()
+                        ProfileView(saved: saved)
                     } else {
                         packagingView
                     }
@@ -108,8 +110,12 @@ struct ContentView: View {
             .padding(.bottom, 2)
             .offset(y: 6)
         }
+        // Keep the floating tab bar at the bottom while typing in Account, so it doesn't ride up over the keyboard.
+        .ignoresSafeArea(.keyboard, edges: tab == "Profile" ? .bottom : [])
         .tint(accent).preferredColorScheme(.dark)
         .task { await catalog.refresh() }
+        .onAppear { padding = String(defaultPadding) }
+        .onChange(of: defaultPadding) { _, value in padding = String(value) }
         .alert("Save measurement", isPresented: $showSave) {
             TextField("Name, e.g. Ceramic mug", text: $name)
             Button("Cancel", role: .cancel) {}
@@ -201,7 +207,7 @@ struct ContentView: View {
                     Text("My packed box").tag(true)
                 }.pickerStyle(.segmented)
                 Text(packedBox ? "Your own packaging" : "Your measurement").font(.title2.bold())
-                ShippingEstimateButton()
+                ShippingEstimateButton(carrier: preferredCarrier)
                 Text(packedBox ? "Enter the sealed package’s outer dimensions in centimetres." : "Enter or correct dimensions in centimetres.")
                     .foregroundStyle(.secondary)
                 if packedBox && scannedBox {
@@ -265,7 +271,7 @@ struct ContentView: View {
                         HStack {
                             Button("Use measurement") {
                                 length = String(item.dimensions.length); width = String(item.dimensions.width); height = String(item.dimensions.height); padding = String(item.padding)
-                                selected = .preview(name: item.name, carrier: .canadaPost, dimensions: item.dimensions)
+                                selected = .preview(name: item.name, carrier: preferredCarrier, dimensions: item.dimensions)
                                 previewRequest = UUID()
                                 pointsMode = false
                                 automatic = false
@@ -284,7 +290,14 @@ struct ContentView: View {
     }
     private var packagingView: some View {
         CarrierPackagingView(packages: catalog.packages, object: valid ? object : nil,
-                             padding: number(padding) ?? 0) {
+                             padding: number(padding) ?? 0, measure: { packed in
+            pointsMode = false
+            editing = false
+            tab = "Measure"
+            manual = true
+            automatic = false
+            packedBox = packed
+        }) {
             pointsMode = false
             selected = $0
             previewRequest = UUID()
@@ -293,16 +306,5 @@ struct ContentView: View {
             manual = false
             tab = "Measure"
         }
-    }
-}
-
-private struct ProfileView: View {
-    var body: some View {
-        ContentUnavailableView(
-            "Profile",
-            systemImage: "person.crop.circle",
-            description: Text("Profile features are coming soon.")
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
