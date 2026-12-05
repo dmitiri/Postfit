@@ -6,7 +6,7 @@ import AVFoundation
 
 /// Account styling that mirrors the app's existing navy canvas, cyan accents and 8% white cards.
 enum ProfileStyle {
-    static let navy = Color(red: 0.15, green: 0.25, blue: 0.33)
+    static let navy = PackagingAppearance.background
     static let brand = Color(red: 70 / 255, green: 203 / 255, blue: 1)
     static let card = Color.white.opacity(0.08)
     static let pressed = Color.white.opacity(0.06)

@@ -46,7 +46,7 @@ struct DimensionEditor: View {
                 .modifier(CarrierGlass(carrier: carrier))
                 .padding(20)
             }
-            .background(Color(red: 0.15, green: 0.25, blue: 0.33).ignoresSafeArea())
+            .background(PackagingAppearance.background.ignoresSafeArea())
             .navigationTitle("Adjust dimensions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

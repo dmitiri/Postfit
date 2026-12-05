@@ -275,7 +275,7 @@ private struct CarrierPanelHeader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(24)
                 }
-                .background(Color(red: 0.15, green: 0.25, blue: 0.33).ignoresSafeArea())
+                .background(PackagingAppearance.background.ignoresSafeArea())
                 .navigationTitle("Size details")
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

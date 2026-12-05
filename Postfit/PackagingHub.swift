@@ -490,7 +490,7 @@ private struct BoxTile: View {
     }
 }
 
-/// Brand logos sit on the white plate they were designed for, so they stay legible on the dark canvas.
+/// Carrier logos display directly on the card background.
 struct CarrierLogoPlate: View {
     let carrier: ShippingCarrier
     @ScaledMetric(relativeTo: .title2) private var height = 56.0
@@ -501,7 +501,6 @@ struct CarrierLogoPlate: View {
             .scaledToFit()
             .padding(carrier == .purolator ? 12 : 8)
             .frame(width: carrier == .purolator ? height * 2.6 : height, height: height)
-            .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -535,7 +534,6 @@ private struct CarrierHubCard: View {
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.85))
                 .fixedSize(horizontal: false, vertical: true)
-            offerings
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -556,31 +554,7 @@ private struct CarrierHubCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder
-    private var offerings: some View {
-        if carrier == .canadaPost {
-            HStack(spacing: 16) {
-                ForEach(ShippingCategory.allCases) { category in
-                    HStack(spacing: 6) {
-                        Image("Packaging" + category.packagingTitle + "0")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 28, height: 28)
-                            .accessibilityHidden(true)
-                        Text(category.packagingTitle).font(.caption.weight(.medium))
-                    }
-                }
-            }
-            .foregroundStyle(.white.opacity(0.85))
-        } else {
-            let boxes = supplies.filter { $0.package != nil }.count
-            let other = supplies.count - boxes
-            Label("\(boxes.formatted()) \(boxes == 1 ? "box" : "boxes") with listed sizes · \(other.formatted()) other supplies",
-                  systemImage: "shippingbox")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.85))
-        }
-    }
+
 }
 
 // MARK: - Fit results

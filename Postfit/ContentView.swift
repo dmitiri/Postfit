@@ -2,7 +2,7 @@ import SwiftUI
 
 private let accent = Color(red: 0, green: 0.77, blue: 0.94)
 private let selectedNavColor = Color(red: 70 / 255, green: 203 / 255, blue: 1)
-private let navy = Color(red: 0.15, green: 0.25, blue: 0.33)
+private let navy = PackagingAppearance.background
 struct ContentView: View {
     @State private var catalog = CatalogStore()
     @State private var saved = SavedMeasurements()

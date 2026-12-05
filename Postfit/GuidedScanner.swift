@@ -159,14 +159,9 @@ struct GuidedScanner: View {
                     Picker("Carrier", selection: $scanner.carrier) {
                         ForEach(ShippingCarrier.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.segmented)
-                    if scanner.stage != .result {
-                        HStack(spacing: 8) {
-                            ProgressView().tint(.cyan)
-                            Text(scanner.objectBoundary.isEmpty ? "Looking for an object" : scanner.stage == .surface ? "Object found · locating support" : "Object found · measuring inside outline")
-                                .font(.caption)
-                        }
+                    if scanner.stage == .result, !scanner.message.isEmpty {
+                        Text(scanner.message).font(.subheadline).multilineTextAlignment(.center)
                     }
-                    if !scanner.message.isEmpty { Text(scanner.message).font(.subheadline).multilineTextAlignment(.center) }
                     if let reading = scanner.reading {
                         Text(reading.label).font(.title3.monospacedDigit().bold())
                     }
@@ -203,6 +198,13 @@ struct GuidedScanner: View {
                     if adjusting, let sizeLimitMessage {
                         Text(sizeLimitMessage).font(.subheadline).foregroundStyle(.orange)
                     }
+                    if scanner.stage != .result {
+                        HStack(spacing: 8) {
+                            ProgressView().tint(.cyan)
+                            Text(scanner.objectBoundary.isEmpty ? "Looking for an object" : scanner.stage == .surface ? "Object found · locating support" : "Object found · measuring inside outline")
+                                .font(.caption)
+                        }
+                    }
                     HStack {
                         Button("Reset") { adjusting = false; scanner.reset() }.buttonStyle(DarkActionButtonStyle())
                         if scanner.stage == .result, let reading = scanner.reading {
@@ -220,7 +222,7 @@ struct GuidedScanner: View {
                     }
                 }
                 .padding(12).frame(maxWidth: .infinity)
-                .modifier(CarrierGlass(carrier: scanner.carrier))
+                .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 22))
                 }
                 .padding(8)
             }

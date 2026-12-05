@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Published retail postage, checked November 23, 2026. CAD, before tax.
+/// Published retail postage, checked December 4, 2026. CAD, before tax.
 /// Route-dependent courier prices must come from a carrier quote.
 enum ShippingPostage {
     static let stampSource = "https://www.canadapost-postescanada.ca/cpc/en/personal/stamp-prices.page"
@@ -38,6 +38,8 @@ struct ShippingEstimateButton: View {
     var carrier: ShippingCarrier = .canadaPost
     var kind = "Parcel"
     var compact = false
+    var initialGrams: Double? = nil
+    var packedDimensions: Dimensions? = nil
     @State private var showing = false
 
     var body: some View {
@@ -45,7 +47,7 @@ struct ShippingEstimateButton: View {
             .accessibilityLabel("Shipping location & cost")
             .font(.subheadline)
             .sheet(isPresented: $showing) {
-                ShippingEstimateView(initialCarrier: carrier, initialKind: kind)
+                ShippingEstimateView(initialCarrier: carrier, initialKind: kind, initialGrams: initialGrams, packedDimensions: packedDimensions)
             }
     }
 }
@@ -53,6 +55,8 @@ struct ShippingEstimateButton: View {
 private struct ShippingEstimateView: View {
     let initialCarrier: ShippingCarrier
     let initialKind: String
+    var initialGrams: Double? = nil
+    var packedDimensions: Dimensions? = nil
     @Environment(\.dismiss) private var dismiss
     @AppStorage("shipping.destinationCountry") private var country = "CA"
     @AppStorage("shipping.originPostal") private var originPostal = ""
@@ -126,6 +130,11 @@ private struct ShippingEstimateView: View {
                             }
                         }
                     }
+                    if let packedDimensions {
+                        LabeledContent("Package size", value: packedDimensions.label)
+                        Text("Confirm these are the outside dimensions of your finished package.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     TextField("Packed weight (grams)", text: $grams)
                         .keyboardType(.decimalPad)
                     if international && carrier == .canadaPost && (kind == "Lettermail" || kind == "Oversized") {
@@ -144,24 +153,28 @@ private struct ShippingEstimateView: View {
                 Section("Estimated shipping") {
                     if let amount = published ?? enteredQuote {
                         Text("Around " + amount.formatted(.currency(code: "CAD")))
-                            .font(.title2.bold())
+                            .font(.title2.bold()).foregroundStyle(.yellow)
                         Text(published != nil ? "Published retail postage before tax. Estimate only; confirm size, contents and service availability." : "Based on the carrier quote you entered. Confirm its included charges and expiry.")
                             .font(.caption)
                     } else {
-                        Text("Get a carrier quote").font(.headline)
+                        Text(weight > 0 ? "Check price with the carrier" : "Enter packed weight first")
+                            .font(.headline).foregroundStyle(.yellow)
                         Text(unavailableReason).font(.caption)
                     }
                     if published != nil {
-                        Text("Rates checked Nov 23, 2026. Standard domestic mail uses the single-stamp price.")
+                        Text("Rates checked Dec 4, 2026. Standard domestic mail uses the single-stamp price.")
                             .font(.caption).foregroundStyle(.secondary)
                         if let url = URL(string: kind == "Lettermail" || kind == "Oversized" ? ShippingPostage.stampSource : ShippingPostage.boxSource) {
                             Link("Published rates & eligibility", destination: url)
                         }
                     } else {
-                        if let url = URL(string: calculator) { Link("Open carrier rate calculator", destination: url) }
-                        Text("Use your route, packed dimensions, weight and service in the calculator, then enter its CAD shipping quote below.")
+                        if let url = URL(string: calculator) { Link(carrier == .canadaPost ? "Canada Post · Find a rate" : "Find carrier rates", destination: url) }
+                        Text("The calculator opens in your browser. Enter your shipment details there, then optionally record the price here.")
                             .font(.caption)
-                        TextField("Carrier quote (CAD)", text: $quote).keyboardType(.decimalPad)
+                        ShareLink(item: shipmentSummary) {
+                            Label("Share shipment details", systemImage: "square.and.arrow.up")
+                        }
+                        TextField("Price from calculator (CAD, optional)", text: $quote).keyboardType(.decimalPad)
                     }
                     Text("Not a guaranteed price or a landed-cost total.").font(.caption)
                 }
@@ -178,13 +191,14 @@ private struct ShippingEstimateView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Color(red: 0.15, green: 0.25, blue: 0.33))
+            .background(PackagingAppearance.background)
             .navigationTitle("Shipping estimate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .onAppear {
                 carrier = initialCarrier
                 kind = initialKind
+                grams = initialGrams.map { $0.formatted(.number.grouping(.never)) } ?? ""
                 showFees = international
             }
             .onChange(of: country) { _, _ in destinationPostal = ""; showFees = international }
@@ -195,6 +209,10 @@ private struct ShippingEstimateView: View {
                 Button("Got it", role: .cancel) { }
             } message: { Text(fees) }
         }
+    }
+
+    private var shipmentSummary: String {
+        "Carrier: \(carrier.rawValue)\nFrom: Canada \(originPostal)\nTo: \(country) \(destinationPostal)\nPacked weight: \(grams) g\nSize: \(packedDimensions?.label ?? "Confirm packed dimensions")"
     }
 
     private var unavailableReason: String {

@@ -275,6 +275,7 @@ private struct CanadaPostCategoryDetails: View {
                         }
                         .pickerStyle(.inline)
                     }
+                    CategoryCameraPreview(category: category).id(category)
                     Divider().overlay(Color.white.opacity(0.08))
                     Label("Size and weight limits", systemImage: "ruler")
                         .font(.subheadline.weight(.semibold))
@@ -292,12 +293,6 @@ private struct CanadaPostCategoryDetails: View {
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Preview the size").font(.headline)
-                    Text("Adjust within this category's limits and see it life-size.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                CategoryCameraPreview(category: category).id(category)
                 if category == .parcel {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Flat-rate boxes").font(.headline)
@@ -405,6 +400,7 @@ struct CarrierSizeList: View {
                             }
                             .pickerStyle(.inline)
                         }
+                        SupplyCameraDetails(supply: supply, carrier: carrier).id(supply.id)
                         Divider().overlay(Color.white.opacity(0.08))
                         Text(supply.note).font(.caption).foregroundStyle(.secondary)
                         verdict(for: supply).font(.subheadline)
@@ -417,11 +413,6 @@ struct CarrierSizeList: View {
                     .padding(18)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .glassEffect(.regular, in: .rect(cornerRadius: 22))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Preview the size").font(.headline)
-                        Text("See this packaging life-size with your camera.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    SupplyCameraDetails(supply: supply, carrier: carrier).id(supply.id)
                 }
             }
             .padding(20)

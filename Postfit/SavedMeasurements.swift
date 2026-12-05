@@ -18,6 +18,7 @@ struct SavedMeasurement: Codable, Identifiable {
     var date = Date()
     var carrier: SavedMeasurementCarrier?
     var isPinned: Bool?
+    var estimatedWeightGrams: Double?
 
     var savedCarrier: SavedMeasurementCarrier {
         carrier ?? .custom
@@ -77,6 +78,11 @@ struct SavedMeasurement: Codable, Identifiable {
         }
     }
 
+    @discardableResult func updateWeight(_ item: SavedMeasurement, grams: Double?) -> Bool {
+        if let grams, !grams.isFinite || grams <= 0 { return false }
+        return update(item) { $0.estimatedWeightGrams = grams }
+    }
+
     @discardableResult func togglePin(_ item: SavedMeasurement) -> Bool {
         update(item) { savedItem in
             savedItem.isPinned = !savedItem.pinned
@@ -91,7 +97,8 @@ struct SavedMeasurement: Codable, Identifiable {
                 name: copyName,
                 dimensions: item.dimensions,
                 padding: item.padding,
-                carrier: item.savedCarrier
+                carrier: item.savedCarrier,
+                estimatedWeightGrams: item.estimatedWeightGrams
             )
         ] + items)
     }

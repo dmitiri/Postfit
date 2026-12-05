@@ -161,6 +161,10 @@ struct SavedMeasurementsView: View {
             }
             .padding(20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PackagingAppearance.background.ignoresSafeArea())
+        .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .overlay(alignment: .top) {
             if showSavedToast {
                 Label("Measurement saved", systemImage: "checkmark.circle.fill")
@@ -410,6 +414,7 @@ private struct SavedMeasurementsList: View {
                         useMeasurement: {
                             useMeasurement(item)
                         },
+                        updateWeight: { savedMeasurements.updateWeight(item, grams: $0) },
                         addTracking: { addTracking(item) },
                         unit: unit
                     )
@@ -510,9 +515,13 @@ private struct SavedMeasurementCard: View {
     let delete: () -> Void
     let togglePin: () -> Void
     let useMeasurement: () -> Void
+    let updateWeight: (Double?) -> Void
     let addTracking: () -> Void
     let unit: SavedMeasurementsUnit
 
+    @State private var editingWeight = false
+    @State private var weightText = ""
+    @AppStorage("shipping.destinationCountry") private var destinationCountry = "CA"
     @State private var isRenaming = false
     @State private var name = ""
 
@@ -562,18 +571,58 @@ private struct SavedMeasurementCard: View {
 
                 Spacer(minLength: 12)
 
-                Button("Use →", action: useMeasurement)
-                    .buttonStyle(SavedCompactUseButtonStyle())
+
             }
             Button("Add tracking", systemImage: "shippingbox", action: addTracking)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(savedMeasurementsAccent)
+
+            Divider()
+
+            Button {
+                weightText = item.estimatedWeightGrams.map { $0.formatted(.number.grouping(.never)) } ?? ""
+                editingWeight = true
+            } label: {
+                Label(item.estimatedWeightGrams.map { "Estimated packed weight: \($0.formatted()) g" }
+                      ?? "Add estimated packed weight", systemImage: "scalemass")
+            }
+            .font(.subheadline)
+            .foregroundStyle(savedMeasurementsAccent)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Estimated shipping").font(.caption).foregroundStyle(.secondary)
+                Text(costLabel).font(.subheadline.bold()).foregroundStyle(.yellow)
+                if item.estimatedWeightGrams != nil {
+                    ShippingEstimateButton(carrier: ShippingCarrier(rawValue: item.savedCarrier.rawValue) ?? .canadaPost,
+                                           kind: postageKind, initialGrams: item.estimatedWeightGrams,
+                                           packedDimensions: Dimensions(length: item.dimensions.length + 2 * item.padding,
+                                                                        width: item.dimensions.width + 2 * item.padding,
+                                                                        height: item.dimensions.height + 2 * item.padding))
+                    if domesticPostage != nil {
+                        Text("CAD · Canada domestic · before tax · estimate only")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button("Preview", systemImage: "arkit", action: useMeasurement)
+                .buttonStyle(SavedCompactUseButtonStyle())
+                .padding(.top, 4)
         }
         .padding(12)
         .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(.white.opacity(0.1), lineWidth: 1)
+        }
+        .alert("Estimated packed weight", isPresented: $editingWeight) {
+            TextField("Weight in grams", text: $weightText)
+                .keyboardType(.decimalPad)
+            Button("Cancel", role: .cancel) { }
+            Button("Save") { updateWeight(parsedWeight) }
+                .disabled(parsedWeight == nil)
+            Button("Clear", role: .destructive) { updateWeight(nil) }
+        } message: {
+            Text("Include the box, envelope and protective material.")
         }
         .alert("Rename measurement", isPresented: $isRenaming) {
             TextField("Parcel name", text: $name)
@@ -585,6 +634,34 @@ private struct SavedMeasurementCard: View {
         } message: {
             Text("Give this saved measurement a name you’ll recognize.")
         }
+    }
+
+    private var parsedWeight: Double? {
+        guard let value = Double(weightText.replacingOccurrences(of: ",", with: ".")),
+              value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private var postageKind: String {
+        let size = Dimensions(length: item.dimensions.length + 2 * item.padding,
+                              width: item.dimensions.width + 2 * item.padding,
+                              height: item.dimensions.height + 2 * item.padding)
+        let grams = item.estimatedWeightGrams ?? 0
+        if grams <= 50, ShippingLimits.withinMaximum(size, category: .letter) { return "Lettermail" }
+        if grams <= 500, ShippingLimits.withinMaximum(size, category: .oversized) { return "Oversized" }
+        return "Parcel"
+    }
+
+    private var domesticPostage: Double? {
+        guard item.savedCarrier == .canadaPost, destinationCountry == "CA",
+              let grams = item.estimatedWeightGrams else { return nil }
+        return ShippingPostage.estimate(kind: postageKind, country: "CA", grams: grams, documents: false)
+    }
+
+    private var costLabel: String {
+        guard item.estimatedWeightGrams != nil else { return "Enter weight first to see an estimate" }
+        if let amount = domesticPostage { return "Around " + amount.formatted(.currency(code: "CAD")) }
+        return "Choose shipping destination and service"
     }
 
     private func beginRenaming() {
