@@ -66,7 +66,6 @@ private struct ShippingEstimateView: View {
     @State private var grams = ""
     @State private var documents = false
     @State private var service = "Confirm service"
-    @State private var quote = ""
     @State private var showFees = false
 
     private static let countries = Locale.Region.isoRegions.compactMap { region -> (String, String)? in
@@ -85,9 +84,10 @@ private struct ShippingEstimateView: View {
         guard carrier == .canadaPost else { return nil }
         return ShippingPostage.estimate(kind: kind, country: country, grams: weight, documents: documents)
     }
-    private var enteredQuote: Double? {
-        guard let amount = Double(quote.replacingOccurrences(of: ",", with: ".")), amount.isFinite, amount > 0 else { return nil }
-        return amount
+    private var parcelEstimate: DomesticParcelEstimate.Estimate? {
+        guard carrier == .canadaPost, country == "CA", kind == "Parcel",
+              let size = packedDimensions else { return nil }
+        return DomesticParcelEstimate.estimate(grams: weight, length: size.length, width: size.width, height: size.height)
     }
     private var international: Bool { country != "CA" }
     private var fees: String {
@@ -95,17 +95,6 @@ private struct ShippingEstimateView: View {
         guard carrier == .ups else { return common }
         return common + " UPS fees depend on the route and service. Standard can carry separate brokerage charges; some Worldwide services include routine clearance, but duties, taxes and other clearance or disbursement charges can still apply."
     }
-    private var calculator: String {
-        switch carrier {
-        case .canadaPost: "https://www.canadapost-postescanada.ca/cpc/en/tools/find-a-rate.page"
-        case .ups: "https://www.ups.com/ca/en/shipping/quote"
-        case .purolator: "https://public.purolator.com/estimate?lang=en"
-        }
-    }
-    private var quoteKey: String {
-        [country, originPostal, destinationPostal, carrier.rawValue, kind, grams, service, String(documents)].joined(separator: "|")
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -151,32 +140,28 @@ private struct ShippingEstimateView: View {
                     }
                 }
                 Section("Estimated shipping") {
-                    if let amount = published ?? enteredQuote {
+                    if let amount = published {
                         Text("Around " + amount.formatted(.currency(code: "CAD")))
                             .font(.title2.bold()).foregroundStyle(.yellow)
-                        Text(published != nil ? "Published retail postage before tax. Estimate only; confirm size, contents and service availability." : "Based on the carrier quote you entered. Confirm its included charges and expiry.")
+                        Text("Published retail postage before tax. Confirm package eligibility.")
                             .font(.caption)
+                    } else if let estimate = parcelEstimate {
+                        Text(estimate.label)
+                            .font(.title2.bold()).foregroundStyle(.yellow)
+                        Text("Regular Parcel · Canada-wide base-price range")
+                            .font(.subheadline)
+                        Text("Uses packed dimensions and weight. Route determines the price within this range. Postal codes are saved but do not narrow this offline estimate.")
+                            .font(.caption)
+                        Text("Billable weight bracket: " + estimate.billableKilograms.formatted() + " kg")
+                            .font(.caption)
+                        Text("Excludes tax, fuel, handling and optional services. Published table effective July 2, 2025; checked Dec 6, 2026.")
+                            .font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text(weight > 0 ? "Check price with the carrier" : "Enter packed weight first")
+                        Text(weight > 0 && weight.isFinite ? "Estimate unavailable" : "Enter packed weight first")
                             .font(.headline).foregroundStyle(.yellow)
                         Text(unavailableReason).font(.caption)
                     }
-                    if published != nil {
-                        Text("Rates checked Dec 4, 2026. Standard domestic mail uses the single-stamp price.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let url = URL(string: kind == "Lettermail" || kind == "Oversized" ? ShippingPostage.stampSource : ShippingPostage.boxSource) {
-                            Link("Published rates & eligibility", destination: url)
-                        }
-                    } else {
-                        if let url = URL(string: calculator) { Link(carrier == .canadaPost ? "Canada Post · Find a rate" : "Find carrier rates", destination: url) }
-                        Text("The calculator opens in your browser. Enter your shipment details there, then optionally record the price here.")
-                            .font(.caption)
-                        ShareLink(item: shipmentSummary) {
-                            Label("Share shipment details", systemImage: "square.and.arrow.up")
-                        }
-                        TextField("Price from calculator (CAD, optional)", text: $quote).keyboardType(.decimalPad)
-                    }
-                    Text("Not a guaranteed price or a landed-cost total.").font(.caption)
+                    Text("Estimate only—not a guaranteed total.").font(.caption)
                 }
                 if international {
                     Section("Possible extra charges") {
@@ -204,20 +189,20 @@ private struct ShippingEstimateView: View {
             .onChange(of: country) { _, _ in destinationPostal = ""; showFees = international }
             .onChange(of: carrier) { _, _ in service = "Confirm service"; showFees = international }
             .onChange(of: service) { _, _ in showFees = international }
-            .onChange(of: quoteKey) { _, _ in quote = "" }
             .alert("Possible charges beyond shipping", isPresented: $showFees) {
                 Button("Got it", role: .cancel) { }
             } message: { Text(fees) }
         }
     }
 
-    private var shipmentSummary: String {
-        "Carrier: \(carrier.rawValue)\nFrom: Canada \(originPostal)\nTo: \(country) \(destinationPostal)\nPacked weight: \(grams) g\nSize: \(packedDimensions?.label ?? "Confirm packed dimensions")"
-    }
-
     private var unavailableReason: String {
-        if carrier != .canadaPost || kind == "Parcel" {
-            return "This price depends on your route, package dimensions, weight and service."
+        if carrier != .canadaPost {
+            return "Offline prices are currently available for Canada Post only."
+        }
+        if kind == "Parcel" {
+            if international { return "International parcel rates are not included in the offline tables yet." }
+            if packedDimensions == nil { return "Add or scan the packed dimensions to calculate a parcel estimate." }
+            return "Enter a positive packed weight. This table supports up to 30 kg billable weight, a 200 cm longest side and 300 cm length plus girth. Bulky, light parcels may exceed the billable-weight table."
         }
         if international && !["Lettermail", "Oversized"].contains(kind) {
             return "Canada Post flat-rate boxes are domestic only. Choose an international parcel service."

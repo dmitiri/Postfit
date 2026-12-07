@@ -414,6 +414,7 @@ private struct SavedMeasurementsList: View {
                         useMeasurement: {
                             useMeasurement(item)
                         },
+                        updateStatus: { savedMeasurements.updateStatus(item, to: $0) },
                         updateWeight: { savedMeasurements.updateWeight(item, grams: $0) },
                         addTracking: { addTracking(item) },
                         unit: unit
@@ -515,6 +516,7 @@ private struct SavedMeasurementCard: View {
     let delete: () -> Void
     let togglePin: () -> Void
     let useMeasurement: () -> Void
+    let updateStatus: (SavedShippingStatus) -> Void
     let updateWeight: (Double?) -> Void
     let addTracking: () -> Void
     let unit: SavedMeasurementsUnit
@@ -569,9 +571,26 @@ private struct SavedMeasurementCard: View {
                 }
                 .accessibilityLabel("Carrier: \(item.savedCarrier.rawValue)")
 
-                Spacer(minLength: 12)
-
-
+                Menu {
+                    Picker("Shipping status", selection: Binding(
+                        get: { item.status },
+                        set: { updateStatus($0) }
+                    )) {
+                        ForEach(SavedShippingStatus.allCases) { status in
+                            Text(status.rawValue).tag(status)
+                        }
+                    }
+                } label: {
+                    Label(item.status.rawValue, systemImage: statusIcon)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(statusColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(statusColor.opacity(0.15), in: Capsule())
+                }
+                .accessibilityLabel("Shipping status: \(item.status.rawValue)")
+                .accessibilityHint("Change the status manually")
+                Spacer(minLength: 0)
             }
             Button("Add tracking", systemImage: "shippingbox", action: addTracking)
                 .font(.subheadline.weight(.semibold))
@@ -590,15 +609,18 @@ private struct SavedMeasurementCard: View {
             .foregroundStyle(savedMeasurementsAccent)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Estimated shipping").font(.caption).foregroundStyle(.secondary)
+                Text("Estimated shipping · " + estimateCarrier.rawValue).font(.caption).foregroundStyle(.secondary)
                 Text(costLabel).font(.subheadline.bold()).foregroundStyle(.yellow)
                 if item.estimatedWeightGrams != nil {
-                    ShippingEstimateButton(carrier: ShippingCarrier(rawValue: item.savedCarrier.rawValue) ?? .canadaPost,
+                    ShippingEstimateButton(carrier: estimateCarrier,
                                            kind: postageKind, initialGrams: item.estimatedWeightGrams,
                                            packedDimensions: Dimensions(length: item.dimensions.length + 2 * item.padding,
                                                                         width: item.dimensions.width + 2 * item.padding,
                                                                         height: item.dimensions.height + 2 * item.padding))
-                    if domesticPostage != nil {
+                    if domesticParcel != nil {
+                        Text("Regular Parcel · Canada-wide base range · tax, fuel and handling extra")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    } else if domesticPostage != nil {
                         Text("CAD · Canada domestic · before tax · estimate only")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -636,6 +658,22 @@ private struct SavedMeasurementCard: View {
         }
     }
 
+    private var statusColor: Color {
+        switch item.status {
+        case .ready: .orange
+        case .inTransit: .yellow
+        case .delivered: .green
+        }
+    }
+
+    private var statusIcon: String {
+        switch item.status {
+        case .ready: "shippingbox"
+        case .inTransit: "truck.box"
+        case .delivered: "checkmark.circle.fill"
+        }
+    }
+
     private var parsedWeight: Double? {
         guard let value = Double(weightText.replacingOccurrences(of: ",", with: ".")),
               value.isFinite, value > 0 else { return nil }
@@ -652,16 +690,33 @@ private struct SavedMeasurementCard: View {
         return "Parcel"
     }
 
+    // Custom measurements use the same Canada Post default as the shipping sheet.
+    private var estimateCarrier: ShippingCarrier {
+        ShippingCarrier(rawValue: item.savedCarrier.rawValue) ?? .canadaPost
+    }
+
     private var domesticPostage: Double? {
-        guard item.savedCarrier == .canadaPost, destinationCountry == "CA",
+        guard estimateCarrier == .canadaPost, destinationCountry == "CA",
               let grams = item.estimatedWeightGrams else { return nil }
         return ShippingPostage.estimate(kind: postageKind, country: "CA", grams: grams, documents: false)
+    }
+
+    private var domesticParcel: DomesticParcelEstimate.Estimate? {
+        guard estimateCarrier == .canadaPost, destinationCountry == "CA",
+              postageKind == "Parcel", let grams = item.estimatedWeightGrams else { return nil }
+        return DomesticParcelEstimate.estimate(
+            grams: grams,
+            length: item.dimensions.length + 2 * item.padding,
+            width: item.dimensions.width + 2 * item.padding,
+            height: item.dimensions.height + 2 * item.padding
+        )
     }
 
     private var costLabel: String {
         guard item.estimatedWeightGrams != nil else { return "Enter weight first to see an estimate" }
         if let amount = domesticPostage { return "Around " + amount.formatted(.currency(code: "CAD")) }
-        return "Choose shipping destination and service"
+        if let estimate = domesticParcel { return estimate.label }
+        return "No offline estimate for this shipment"
     }
 
     private func beginRenaming() {

@@ -10,6 +10,14 @@ enum SavedMeasurementCarrier: String, CaseIterable, Codable, Identifiable {
     var id: String { rawValue }
 }
 
+enum SavedShippingStatus: String, CaseIterable, Codable, Identifiable {
+    case ready = "Ready for Shipping"
+    case inTransit = "In Transit"
+    case delivered = "Delivered"
+
+    var id: String { rawValue }
+}
+
 struct SavedMeasurement: Codable, Identifiable {
     var id = UUID()
     var name: String
@@ -19,6 +27,9 @@ struct SavedMeasurement: Codable, Identifiable {
     var carrier: SavedMeasurementCarrier?
     var isPinned: Bool?
     var estimatedWeightGrams: Double?
+    var shippingStatus: SavedShippingStatus?
+
+    var status: SavedShippingStatus { shippingStatus ?? .ready }
 
     var savedCarrier: SavedMeasurementCarrier {
         carrier ?? .custom
@@ -76,6 +87,10 @@ struct SavedMeasurement: Codable, Identifiable {
         update(item) { savedItem in
             savedItem.carrier = carrier
         }
+    }
+
+    @discardableResult func updateStatus(_ item: SavedMeasurement, to status: SavedShippingStatus) -> Bool {
+        update(item) { $0.shippingStatus = status }
     }
 
     @discardableResult func updateWeight(_ item: SavedMeasurement, grams: Double?) -> Bool {

@@ -496,12 +496,57 @@ struct CarrierLogoPlate: View {
     @ScaledMetric(relativeTo: .title2) private var height = 56.0
 
     var body: some View {
-        Image(carrier.logoAsset)
-            .resizable()
-            .scaledToFit()
-            .padding(carrier == .purolator ? 12 : 8)
-            .frame(width: carrier == .purolator ? height * 2.6 : height, height: height)
-            .accessibilityHidden(true)
+        Group {
+            if carrier == .purolator {
+                PurolatorIcon()
+                    .aspectRatio(448.0 / 312.0, contentMode: .fit)
+            } else {
+                Image(carrier.logoAsset)
+                    .resizable()
+                    .scaledToFit()
+            }
+        }
+        .padding(8)
+        .frame(width: height, height: height)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Compact Purolator symbol, without the wordmark.
+private struct PurolatorIcon: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let sx = geometry.size.width / 448
+            let sy = geometry.size.height / 312
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 44 * sx, y: 189 * sy))
+                    path.addQuadCurve(to: CGPoint(x: 38 * sx, y: 211 * sy),
+                                     control: CGPoint(x: 27 * sx, y: 189 * sy))
+                    path.addLine(to: CGPoint(x: 117 * sx, y: 289 * sy))
+                    path.addLine(to: CGPoint(x: 164 * sx, y: 189 * sy))
+                    path.closeSubpath()
+                    path.move(to: CGPoint(x: 345 * sx, y: 42 * sy))
+                    path.addLine(to: CGPoint(x: 448 * sx, y: 42 * sy))
+                    path.addLine(to: CGPoint(x: 338 * sx, y: 283 * sy))
+                    path.addQuadCurve(to: CGPoint(x: 297 * sx, y: 312 * sy),
+                                     control: CGPoint(x: 327 * sx, y: 312 * sy))
+                    path.addLine(to: CGPoint(x: 219 * sx, y: 312 * sy))
+                    path.closeSubpath()
+                }
+                .fill(Color(red: 0.02, green: 0.33, blue: 0.60))
+                Path { path in
+                    path.move(to: CGPoint(x: 139 * sx, y: 312 * sy))
+                    path.addLine(to: CGPoint(x: 253 * sx, y: 68 * sy))
+                    path.addQuadCurve(to: CGPoint(x: 293 * sx, y: 42 * sy),
+                                     control: CGPoint(x: 266 * sx, y: 42 * sy))
+                    path.addLine(to: CGPoint(x: 312 * sx, y: 42 * sy))
+                    path.addLine(to: CGPoint(x: 187 * sx, y: 312 * sy))
+                    path.closeSubpath()
+                }
+                .fill(Color(red: 0.94, green: 0.20, blue: 0.14))
+            }
+        }
     }
 }
 
