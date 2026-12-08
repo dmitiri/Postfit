@@ -4,68 +4,93 @@ import ARKit
 import RealityKit
 import AVFoundation
 
+/// Fades the camera backdrop behind the controls without blurring the controls themselves.
+private struct HomeControlsBackdrop: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                Rectangle().fill(PackagingAppearance.surface)
+            } else {
+                Rectangle().fill(.thickMaterial)
+                LinearGradient(
+                    colors: [Color(white: 0.19).opacity(0.08), Color(white: 0.19).opacity(0.8)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
+        }
+        .mask {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black.opacity(0.65), location: 0.2),
+                .init(color: .black.opacity(0.95), location: 0.45),
+                .init(color: .black, location: 0.8)
+            ], startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
 struct GuidedScanner: View {
     var packages: [PackageOption] = []
     let complete: (Dimensions) -> Void
-    @AppStorage("measure.defaultPadding") private var padding = 0.5
     @State private var scanner = AutomaticScanner()
     @State private var allowed = false
     @State private var checked = false
+    @State private var showingFlatRateOptions = false
+    @AppStorage("measure.defaultPadding") private var padding = 0.5
     @State private var adjusting = false
     @State private var adjustmentCategory: ShippingCategory?
     @State private var sizeLimitMessage: String?
-    @State private var page = ResultPage.box
-    /// The original box guide plays briefly at the start of each scan, then fades into the ring.
-    @State private var showIntro = true
-    @State private var introID = UUID()
+    @State private var showBoundsGuide = true
+    @State private var resultCard = 0
+    @State private var draggingCards = false
+    @State private var resultCardHeight: CGFloat = 150
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ZStack {
-            if allowed && AutomaticScanner.supported && phase == .active {
+            if allowed && AutomaticScanner.supported {
                 AutomaticCamera(scanner: scanner)
                     .overlay {
-                        // Redrawn every display frame from the current camera pose, so the outline
-                        // stays on the item as the phone moves instead of trailing behind it.
-                        if scanner.showsOutline {
-                            TimelineView(.animation) { _ in
-                                Canvas { context, _ in
-                                    let points = scanner.outlinePolygon()
-                                    guard points.count >= 3 else { return }
-                                    var shape = Path()
-                                    shape.addLines(points)
-                                    shape.closeSubpath()
-                                    context.fill(shape, with: .color(PackagingAppearance.brand.opacity(0.12)))
-                                    context.stroke(shape, with: .color(PackagingAppearance.brand),
-                                                   style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                                }
+                        Canvas { context, _ in
+                            var boundary = Path()
+                            for index in stride(from: 0, to: scanner.objectBoundary.count - scanner.objectBoundary.count % 2, by: 2) {
+                                boundary.move(to: scanner.objectBoundary[index])
+                                boundary.addLine(to: scanner.objectBoundary[index + 1])
                             }
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                            .transition(.opacity)
+                            context.stroke(boundary, with: .color(.cyan), lineWidth: 2)
+                            for point in scanner.edgePoints {
+                                let dot = Path(ellipseIn: CGRect(x: point.x - 1, y: point.y - 1, width: 2, height: 2))
+                                context.fill(dot, with: .color(.orange))
+                            }
                         }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .animation(.easeOut(duration: 0.25), value: scanner.showsOutline)
                     .overlay {
-                        if scanner.stage != .result {
+                        if showBoundsGuide {
                             GeometryReader { geometry in
-                                let point = scanner.targetPoint ?? CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                                ZStack {
-                                    if showIntro {
-                                        ScanIntro().transition(.opacity.combined(with: .scale(scale: 0.6)))
-                                    } else {
-                                        ScanReticle(stage: scanner.stage, progress: scanner.progress)
-                                            .transition(.opacity.combined(with: .scale(scale: 1.6)))
-                                    }
+                                let bounds = ScanFocus.rect(in: geometry.size)
+                                VStack(spacing: 12) {
+                                    ScanBoundsAnimation()
+                                        .frame(width: 240, height: 180)
+                                        .clipped()
+                                    Text("Centre your item")
+                                        .font(.subheadline.weight(.semibold))
+                                        .multilineTextAlignment(.center)
+                                        .padding(10)
+                                        .background(.ultraThinMaterial, in: Capsule())
                                 }
-                                .position(point)
-                                .task(id: introID) {
-                                    do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
-                                    withAnimation(.easeInOut(duration: 0.6)) { showIntro = false }
-                                }
+                                .position(x: bounds.midX, y: bounds.midY + 24)
                             }
                             .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                            .task {
+                                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                                withAnimation(.easeOut(duration: 0.6)) { showBoundsGuide = false }
+                            }
                         }
                     }
                     .ignoresSafeArea()
@@ -90,411 +115,316 @@ struct GuidedScanner: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) {
-            if allowed && AutomaticScanner.supported { topBar }
-        }
         .overlay(alignment: .bottom) {
             if allowed && AutomaticScanner.supported {
-                bottomCard
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .animation(.snappy(duration: 0.3), value: scanner.stage)
-                    .animation(.snappy(duration: 0.3), value: adjusting)
+                VStack(spacing: 12) {
+                    if !adjusting, scanner.stage == .result, let size = scanner.reading {
+                        TabView(selection: $resultCard) {
+                            Group {
+                                if scanner.carrier == .canadaPost {
+                                    ScanCategoryNotice(size: size)
+                                } else {
+                                    carrierRecommendation(size: size)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(GeometryReader { geometry in
+                                Color.clear.preference(key: ResultCardHeight.self, value: geometry.size.height)
+                            })
+                            .tag(0)
+
+                            HStack(spacing: 16) {
+                                Image(systemName: "shippingbox")
+                                    .font(.largeTitle)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Keep your item protected").font(.headline)
+                                    Text("Bubble wrap, cardboard and other protection may require a larger package.")
+                                        .font(.subheadline)
+                                }
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(Color(red: 43 / 255, green: 48 / 255, blue: 56 / 255), in: RoundedRectangle(cornerRadius: 22))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(GeometryReader { geometry in
+                                Color.clear.preference(key: ResultCardHeight.self, value: geometry.size.height)
+                            })
+                            .tag(1)
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                        .frame(height: resultCardHeight)
+                        .onPreferenceChange(ResultCardHeight.self) { height in
+                            if height > 0 { resultCardHeight = height }
+                        }
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(DragGesture(minimumDistance: 15)
+                            .onChanged { _ in draggingCards = true }
+                            .onEnded { gesture in
+                                let horizontal = gesture.translation.width
+                                if abs(horizontal) > 30 && abs(horizontal) > abs(gesture.translation.height) {
+                                    // Either direction returns to the other card, including at the page ends.
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                                        resultCard = resultCard == 0 ? 1 : 0
+                                    }
+                                }
+                                draggingCards = false
+                            })
+                        .accessibilityAction(named: "Show other card") {
+                            resultCard = resultCard == 0 ? 1 : 0
+                        }
+                        .task(id: "\(resultCard)-\(draggingCards)-\(scanner.carrier.rawValue)-\(phase)") {
+                            guard !draggingCards, phase == .active else { return }
+                            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                            guard !Task.isCancelled else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.4)) {
+                                resultCard = resultCard == 0 ? 1 : 0
+                            }
+                        }
+                        .onAppear { resultCard = 0 }
+
+                    }
+                    VStack(spacing: 8) {
+                    Picker("Carrier", selection: $scanner.carrier) {
+                        ForEach(ShippingCarrier.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    if scanner.stage == .result, !scanner.message.isEmpty {
+                        Text(scanner.message).font(.subheadline).multilineTextAlignment(.center)
+                    }
+                    if let reading = scanner.reading {
+                        Text(reading.label).font(.title3.monospacedDigit().bold())
+                    }
+                    if scanner.stage == .result, scanner.carrier == .canadaPost, !adjusting {
+                        Button("Flat-rate box options", systemImage: "shippingbox") {
+                            showingFlatRateOptions = true
+                        }
+                        .font(.subheadline)
+                        .tint(PackagingAppearance.brand)
+                    }
+                    if adjusting, let reading = scanner.reading {
+                        ForEach(ShippingAxis.allCases) { axis in
+                            VStack(spacing: 4) {
+                                HStack {
+                                    Text(axis.rawValue)
+                                    Spacer()
+                                    Text("\(axis.value(in: reading).formatted(.number.precision(.fractionLength(0...2)))) cm")
+                                }.font(.caption)
+                                let maximum = adjustmentCategory.map {
+                                    ShippingLimits.sliderMaximum(axis, size: reading, category: $0)
+                                } ?? max(100, axis.value(in: reading))
+                                Slider(value: Binding(
+                                    get: { axis.value(in: scanner.reading ?? reading) },
+                                    set: { value in
+                                        scanner.adjust(to: axis.replacing(in: scanner.reading ?? reading, with: min(maximum, value)))
+                                        sizeLimitMessage = value >= maximum - 0.001
+                                            ? adjustmentCategory.map { ShippingLimits.limitMessage(for: $0) } : nil
+                                    }
+                                ), in: 0.1...max(0.1001, maximum))
+                                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                                    if gesture.translation.width > 0,
+                                       axis.value(in: scanner.reading ?? reading) >= maximum - 0.001,
+                                       let adjustmentCategory {
+                                        sizeLimitMessage = ShippingLimits.limitMessage(for: adjustmentCategory)
+                                    }
+                                })
+                                .accessibilityLabel(axis.rawValue)
+                            }
+                        }
+                    }
+                    if adjusting, let sizeLimitMessage {
+                        Text(sizeLimitMessage).font(.subheadline).foregroundStyle(.orange)
+                    }
+                    if scanner.stage != .result {
+                        HStack(alignment: .center, spacing: 12) {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(.cyan)
+                                Text(scanner.message.hasPrefix("Table depth is unclear")
+                                     ? scanner.message
+                                     : scanner.objectBoundary.isEmpty ? "Looking for an object" : scanner.stage == .surface ? "Object found · locating support" : "Object found · measuring inside outline")
+                                    .font(.caption)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Refresh Scanner") { adjusting = false; scanner.reset() }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(DarkActionButtonStyle())
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    if scanner.stage == .result, let reading = scanner.reading {
+                        HStack {
+                            Button("Reset") { adjusting = false; scanner.reset() }.buttonStyle(DarkActionButtonStyle())
+                            Button(adjusting ? "Done" : "Adjust dimensions") { scanner.lockMeasurement()
+                                if !adjusting {
+                                    adjustmentCategory = scanner.carrier == .canadaPost
+                                        ? ShippingCategory.allCases.first { ShippingLimits.withinMaximum(reading, category: $0) }
+                                        : nil
+                                }
+                                sizeLimitMessage = nil
+                                withAnimation { adjusting.toggle() } }.buttonStyle(DarkActionButtonStyle())
+                            Button("Save", systemImage: "bookmark") { scanner.lockMeasurement(); complete(reading) }
+                                .buttonStyle(ScanSaveButtonStyle())
+                        }
+                    }
+                }
+                .padding(12).frame(maxWidth: .infinity)
+                .glassEffect(.regular.tint(PackagingAppearance.surface.opacity(0.25)), in: RoundedRectangle(cornerRadius: 22))
+                }
+                .padding(8)
+                .background {
+                    GeometryReader { geometry in
+                        HomeControlsBackdrop()
+                            .frame(width: geometry.size.width, height: geometry.size.height + 210)
+                            .offset(y: -70)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
             }
         }
-        .task(id: phase) {
-            guard phase == .active, AutomaticScanner.supported else { scanner.stop(); return }
+        .sheet(isPresented: $showingFlatRateOptions) {
+            NavigationStack {
+                List {
+                    Section {
+                        Text("Optional packaging for your measured item. Check packed weight and room for protection. Your scan stays unchanged.")
+                            .font(.subheadline)
+                        ForEach(flatRateSuggestions) { supply in
+                            NavigationLink {
+                                SupplyCameraDetails(supply: supply, carrier: .canadaPost)
+                                    .padding()
+                                    .background(PackagingAppearance.background)
+                                    .navigationTitle(supply.name)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(supply.name).font(.headline)
+                                    Text(supply.sizeLabel).font(.subheadline)
+                                    Text("Possible fit · confirm internal space and packed weight")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if flatRateSuggestions.isEmpty {
+                            Text("No listed flat-rate box fits these dimensions with your padding.")
+                        }
+                    }
+                    .listRowBackground(PackagingAppearance.surface)
+                }
+                .scrollContentBackground(.hidden)
+                .background(PackagingAppearance.background)
+                .navigationTitle("Flat-rate options")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showingFlatRateOptions = false }
+                    }
+                }
+            }
+        }
+        .task(id: "\(phase)-\(showingFlatRateOptions)") {
+            guard phase == .active, !showingFlatRateOptions, AutomaticScanner.supported else { scanner.suspend(); return }
             allowed = await AVCaptureDevice.requestAccess(for: .video)
             checked = true
             guard allowed, !Task.isCancelled else { return }
+            scanner.resume()
             while !Task.isCancelled {
                 scanner.updateAim()
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
         .onChange(of: scanner.carrier) { _, _ in scanner.refreshTint() }
-        .onChange(of: padding, initial: true) { _, value in scanner.padding = value; scanner.refreshTint() }
-        .onChange(of: packages.map(\.id), initial: true) { _, _ in scanner.packages = packages; scanner.refreshTint() }
-        .onChange(of: scanner.stage) { _, stage in if stage == .result { page = .box } }
         .onDisappear { scanner.stop() }
     }
-
-    // MARK: Top bar
-
-    /// Carrier and reset float at the top, clear of the item in the middle of the frame.
-    private var topBar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Picker("Carrier", selection: $scanner.carrier) {
-                    ForEach(ShippingCarrier.browsingOrder) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(4)
-                .glassEffect(.regular, in: .capsule)
-
-                Button {
-                    adjusting = false
-                    scanner.reset()
-                    showIntro = true
-                    introID = UUID()
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 36, height: 36)
-                }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("Scan again")
+    private var flatRateSuggestions: [CarrierSupply] {
+        guard let size = scanner.reading else { return [] }
+        return CarrierPackaging.supplies(for: .canadaPost, catalog: packages)
+            .filter { supply in
+                guard CarrierPackaging.isFlatRate(supply.id), let package = supply.package else { return false }
+                return FitCalculator.assess(object: size, package: package.dimensions, padding: padding)?.fits == true
             }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+            .sorted { ($0.package?.dimensions.volume ?? 0) < ($1.package?.dimensions.volume ?? 0) }
     }
 
-    // MARK: Bottom card
-
-    private var bottomCard: some View {
-        VStack(spacing: 14) {
-            if scanner.stage == .result, let reading = scanner.reading {
-                if adjusting {
-                    adjustControls(reading)
-                } else {
-                    resultPages(reading)
-                }
-                actions(reading)
-            } else {
-                statusRow
+    private func carrierRecommendation(size: Dimensions) -> some View {
+        let candidates = CarrierPackaging.supplies(for: scanner.carrier, catalog: []).compactMap(\.package)
+        let match = candidates.filter { FitCalculator.assess(object: size, package: $0.dimensions, padding: 0)?.fits == true }
+            .min { a, b in
+                a.dimensions.length * a.dimensions.width * a.dimensions.height < b.dimensions.length * b.dimensions.width * b.dimensions.height
             }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Based on size").font(.subheadline)
+            Text(match?.name ?? "Your own packaging").font(.title2.bold())
+            Text(match == nil ? "Check carrier limits for your packed shipment." : "Listed size match · confirm internal space and packed weight.")
+                .font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+}
+
+private struct ResultCardHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct ScanSaveButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .foregroundStyle(.black)
+            .background(Color(red: 70 / 255, green: 203 / 255, blue: 1), in: Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+private struct ScanCategoryNotice: View {
+    let size: Dimensions
+    @State private var showingDetails = false
+    private var category: ShippingCategory? {
+        ShippingCategory.allCases.first { ShippingLimits.withinMaximum(size, category: $0) }
+    }
+    private var needsThicknessCheck: Bool { ShippingLimits.needsOversizedThicknessCheck(size) }
+    private var title: String {
+        if needsThicknessCheck { return "Oversized?" }
+        return switch category {
+        case .letter: "Lettermail"
+        case .oversized: "Oversized"
+        case .parcel: "Parcel"
+        case nil: "Over parcel limits"
+        }
+    }
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(category == .letter ? "PackagingLettermail0" : (category == .oversized || needsThicknessCheck) ? "PackagingOversized0" : "PackagingParcel0")
+                .resizable().scaledToFit().frame(width: 60, height: 60)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Based on size").font(.subheadline)
+                Text(title).font(.title2.bold())
+                if needsThicknessCheck {
+                    Text("Check thickness · must fit the 2 cm slot").font(.subheadline)
+                }
+            }
+            Spacer()
+            Button { showingDetails = true } label: {
+                Image(systemName: "info.circle").font(.title).padding(8)
+            }.tint(.white).accessibilityLabel("Shipping category details")
         }
         .padding(16)
-        .frame(maxWidth: 600)
-        .glassEffect(.regular, in: .rect(cornerRadius: 28))
-    }
-
-    private var statusRow: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Image(systemName: scanner.stage == .surface ? "viewfinder" : "cube.transparent")
-                    .font(.title3)
-                    .foregroundStyle(PackagingAppearance.brand)
-                    .symbolEffect(.pulse, isActive: scanner.stage == .surface)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(statusTitle).font(.subheadline.weight(.semibold))
-                    Text(scanner.message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            if scanner.stage == .measuring {
-                ProgressView(value: scanner.progress)
-                    .tint(PackagingAppearance.brand)
-                    .animation(.easeOut(duration: 0.25), value: scanner.progress)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .alert(title, isPresented: $showingDetails) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            if needsThicknessCheck {
+                Text("This flat-looking scan may qualify for Oversized, but the camera cannot confirm how much a bubble mailer compresses. Check that the sealed package fits the 2 cm slot, then enter its verified thickness using Adjust dimensions. Oversized requires no more than 38 × 27 × 2 cm and 500 g packed. Until corrected, pricing uses the scanned dimensions. A package that remains thicker than 2 cm needs Parcel.")
+            } else {
+                Text((category?.limitsLabel ?? "Exceeds Canada Post domestic parcel size limits.")
+                     + "\nSize estimate only. Packed weight and contents still need checking.")
             }
         }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var statusTitle: String {
-        switch scanner.stage {
-        case .surface: "Looking for your item"
-        case .object: "Item found"
-        case .measuring: "Measuring"
-        case .result: "Done"
-        }
-    }
-
-    private func resultPages(_ reading: Dimensions) -> some View {
-        VStack(spacing: 10) {
-            TabView(selection: $page) {
-                BoxPage(recommendation: scanner.recommendation, options: scanner.boxOptions, select: scanner.selectBox, needsThicknessCheck: scanner.carrier == .canadaPost && ShippingLimits.needsOversizedThicknessCheck(reading))
-                    .tag(ResultPage.box)
-                ItemPage(item: reading, padding: padding, carrier: scanner.carrier,
-                         recommendation: scanner.recommendation, note: scanner.message, flat: scanner.flatItem)
-                    .tag(ResultPage.item)
-                TipPage(recommendation: scanner.recommendation)
-                    .tag(ResultPage.tip)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 96)
-
-            HStack(spacing: 6) {
-                ForEach(ResultPage.allCases, id: \.self) { item in
-                    Capsule()
-                        .fill(item == page ? Color.white : Color.white.opacity(0.3))
-                        .frame(width: item == page ? 16 : 6, height: 6)
-                        .animation(.snappy, value: page)
-                }
-            }
-            .accessibilityHidden(true)
-        }
-    }
-
-    private func adjustControls(_ reading: Dimensions) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Adjust to cover your item").font(.subheadline.weight(.semibold))
-            ForEach(ShippingAxis.allCases) { axis in
-                let maximum = adjustmentCategory.map {
-                    ShippingLimits.sliderMaximum(axis, size: reading, category: $0)
-                } ?? max(100, axis.value(in: reading))
-                HStack(spacing: 12) {
-                    Text(axis == .height ? "Height" : axis.rawValue)
-                        .font(.caption)
-                        .frame(width: 52, alignment: .leading)
-                    Slider(value: Binding(
-                        get: { axis.value(in: scanner.reading ?? reading) },
-                        set: { value in
-                            scanner.adjust(to: axis.replacing(in: scanner.reading ?? reading, with: min(maximum, value)))
-                            sizeLimitMessage = value >= maximum - 0.001
-                                ? adjustmentCategory.map { ShippingLimits.limitMessage(for: $0) } : nil
-                        }
-                    ), in: 0.1...max(0.1001, maximum))
-                    .tint(PackagingAppearance.brand)
-                    .accessibilityLabel(axis.rawValue)
-                    Text("\(axis.value(in: reading).formatted(.number.precision(.fractionLength(1)))) cm")
-                        .font(.caption.monospacedDigit())
-                        .frame(width: 56, alignment: .trailing)
-                }
-            }
-            if let sizeLimitMessage {
-                Text(sizeLimitMessage).font(.caption).foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private func actions(_ reading: Dimensions) -> some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    scanner.lockMeasurement()
-                    if !adjusting {
-                        adjustmentCategory = scanner.carrier == .canadaPost
-                            ? ShippingCategory.allCases.first { ShippingLimits.withinMaximum(reading, category: $0) }
-                            : nil
-                    }
-                    sizeLimitMessage = nil
-                    adjusting.toggle()
-                } label: {
-                    Label(adjusting ? "Done" : "Adjust", systemImage: adjusting ? "checkmark" : "slider.horizontal.3")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glass)
-
-                Button {
-                    scanner.lockMeasurement()
-                    complete(scanner.reading ?? reading)
-                } label: {
-                    Label("Save", systemImage: "bookmark.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(PackagingAppearance.brand)
-            }
-            .font(.body.weight(.semibold))
-            .controlSize(.large)
-        }
-    }
-}
-
-private enum ResultPage: CaseIterable { case box, item, tip }
-
-// MARK: - Reticle
-
-/// The aim point: a softly wobbling ring in the brand blue around a white centre dot.
-/// While measuring, dark blue fills the ring as the size settles.
-private struct ScanReticle: View {
-    let stage: AutomaticScanner.Stage
-    let progress: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let fill = Color(red: 0.12, green: 0.35, blue: 0.53)
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { context in
-            let time = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-            // It wobbles more while searching and calms down once an item is found.
-            let amount = stage == .surface ? 1.0 : 0.45
-            let ring = WobblyRing(phase: time, amount: amount)
-            ZStack {
-                ring.stroke(PackagingAppearance.brand, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                if stage == .measuring {
-                    ring.trim(from: 0, to: max(0.03, progress))
-                        .stroke(Self.fill, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-                        .rotationEffect(.degrees(-90))
-                        .animation(.easeOut(duration: 0.25), value: progress)
-                }
-                Circle()
-                    .fill(.white)
-                    .frame(width: 6, height: 6)
-            }
-        }
-        .frame(width: 68, height: 68)
-        .shadow(color: .black.opacity(0.35), radius: 4)
-    }
-}
-
-/// A circle whose radius ripples with two slow waves running in opposite directions,
-/// so the edge moves organically without ever repeating exactly.
-private struct WobblyRing: Shape {
-    var phase: Double
-    var amount: Double
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2 - 4
-        var path = Path()
-        let steps = 96
-        for step in 0...steps {
-            let angle = Double(step) / Double(steps) * 2 * .pi
-            let wobble = (sin(angle * 5 + phase * 2.2) * 1.6 + sin(angle * 3 - phase * 1.5) * 1.2) * amount
-            let r = radius + wobble
-            let point = CGPoint(x: center.x + r * cos(angle), y: center.y + r * sin(angle))
-            step == 0 ? path.move(to: point) : path.addLine(to: point)
-        }
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// The original box-outline guide, shown briefly at the aim point before it hands over to the ring.
-private struct ScanIntro: View {
-    var body: some View {
-        ScanBoundsAnimation()
-            .frame(width: 200, height: 150)
-            .clipped()
-    }
-}
-
-// MARK: - Result pages
-
-private struct BoxPage: View {
-    let recommendation: BoxRecommendation?
-    let options: [BoxRecommendation]
-    let select: (String) -> Void
-    let needsThicknessCheck: Bool
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: recommendation?.kind == .envelope ? "envelope.fill" : "shippingbox.fill")
-                .font(.title2)
-                .foregroundStyle(PackagingAppearance.brand)
-                .frame(width: 52, height: 52)
-                .background(PackagingAppearance.brand.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(needsThicknessCheck ? "Check packed thickness" : recommendation?.kind == .ownBox ? "No listed box fits" : "Fits in")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(needsThicknessCheck ? "Oversized?" : recommendation?.name ?? "—")
-                    .font(.headline)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                if let recommendation {
-                    Text(needsThicknessCheck ? "Must fit the 2 cm slot · up to 500 g" : recommendation.size.label)
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-            if options.count > 1 {
-                Menu {
-                    ForEach(options) { option in
-                        Button {
-                            select(option.id)
-                        } label: {
-                            if option.id == recommendation?.id {
-                                Label("\(option.name) · \(option.size.label)", systemImage: "checkmark")
-                            } else {
-                                Text("\(option.name) · \(option.size.label)")
-                            }
-                        }
-                    }
-                } label: {
-                    Text("Change")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 4)
-                }
-                .buttonStyle(.glass)
-                .tint(PackagingAppearance.brand)
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-}
-
-private struct ItemPage: View {
-    let item: Dimensions
-    let padding: Double
-    let carrier: ShippingCarrier
-    let recommendation: BoxRecommendation?
-    let note: String
-    let flat: Bool
-
-    private var category: String {
-        if carrier == .canadaPost && ShippingLimits.needsOversizedThicknessCheck(item) {
-            return "Oversized? Verify packed thickness"
-        }
-        guard let recommendation else { return "" }
-        if recommendation.kind == .envelope { return "Ships as " + recommendation.name.replacingOccurrences(of: " envelope", with: "") }
-        guard carrier == .canadaPost else { return "Ships with " + carrier.rawValue }
-        return ShippingLimits.withinMaximum(recommendation.size, category: .parcel) ? "Ships as Parcel" : "Over parcel limits"
-    }
-
-    private var paddingLabel: String {
-        recommendation?.kind == .envelope ? "No padding"
-            : padding.formatted(.number.precision(.fractionLength(0...1))) + " cm padding"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Your item").font(.caption).foregroundStyle(.secondary)
-            Text(item.label)
-                .font(.title3.monospacedDigit().weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text("\(paddingLabel) · \(category)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if flat || ShippingLimits.needsOversizedThicknessCheck(item) {
-                Label("Check sealed thickness · Oversized max 2 cm", systemImage: "ruler")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
-            } else if note.hasPrefix("Best estimate") {
-                Label("Best estimate · check the box covers your item", systemImage: "exclamationmark.circle")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct TipPage: View {
-    let recommendation: BoxRecommendation?
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: "hand.raised.fill")
-                .font(.title2)
-                .foregroundStyle(PackagingAppearance.brand)
-                .frame(width: 52, height: 52)
-                .background(PackagingAppearance.brand.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Before you pack").font(.headline)
-                Text(recommendation?.note ?? "Wrap your item and fill empty space so it can't move.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.85)
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -502,9 +432,6 @@ private struct AutomaticCamera: UIViewRepresentable {
     let scanner: AutomaticScanner
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
-        // RealityKit draws a grounding shadow on the detected surface, over the camera image. It covers
-        // real items sitting there and flickers as the surface estimate updates, so keep it off.
-        view.renderOptions.insert(.disableGroundingShadows)
         scanner.start(in: view)
         let tap = UITapGestureRecognizer(target: scanner, action: #selector(AutomaticScanner.targetObject(_:)))
         let hold = UILongPressGestureRecognizer(target: scanner, action: #selector(AutomaticScanner.holdObject(_:)))

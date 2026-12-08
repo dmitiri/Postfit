@@ -81,6 +81,7 @@ struct ProfileView: View {
     @AppStorage(ShippingDefaultsKeys.destinationCountry) private var destinationCountry = "CA"
     @AppStorage(ShippingDefaultsKeys.destinationPostal) private var destinationPostal = ""
     @AppStorage(ProfileDataKeys.preferredCarrier) private var preferredCarrier = ShippingCarrier.canadaPost
+    @AppStorage("scanner.improvedSupport") private var improvedSupport = false
     @State private var photo = ProfilePhotoStore()
     @State private var addresses = AddressBook()
     @State private var path: [ProfileRoute] = []
@@ -320,6 +321,13 @@ struct ProfileView: View {
 
     private var appSection: some View {
         ProfileSection("App") {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Improved scanning", isOn: $improvedSupport)
+                Text("Tries a denser nearby surface search when normal detection cannot find support. Turn off to use the original scanner. Start a new scan after changing this.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(16)
+            ProfileDivider()
             #if os(iOS)
             CameraAccessRow()
             ProfileDivider()

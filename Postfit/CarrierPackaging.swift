@@ -62,6 +62,23 @@ struct CarrierSupply: Identifiable {
 }
 
 enum CarrierPackaging {
+    static let flatRatePaddingAdvice = "If your item doesn't fit snugly, fill empty space with bubble wrap, packing paper or other cushioning to protect it and stop it moving."
+
+    static let flatRateBoxes: [CarrierSupply] = [
+        ("canada-post-flat-rate-xs", "Extra small", [22.5, 15.5, 7.62]),
+        ("canada-post-flat-rate-s-2026", "Small", [32.0, 24.0, 8.0]),
+        ("canada-post-flat-rate-m", "Medium", [37.9, 26.0, 12.0]),
+        ("canada-post-flat-rate-l", "Large", [40.3, 29.8, 18.7])
+    ].map { id, name, sides in
+        let size = Dimensions(length: sides[0], width: sides[1], height: sides[2])
+        let package = PackageOption(id: id, carrier: "Canada Post", name: "Flat-rate · " + name,
+            publishedDimensionsCm: size, internalDimensionsCm: nil, maxPackedWeightKg: 5,
+            fitAssessmentEnabled: false, sourceURL: ShippingPostage.boxSource, checkedOn: "2026-12-08")
+        return CarrierSupply(id: id, name: package.name, sizeLabel: size.label,
+            note: "Postage included · within Canada · up to 5 kg. " + flatRatePaddingAdvice,
+            source: ShippingPostage.boxSource, package: package)
+    }
+
     static let upsSource = "https://www.ups.com/assets/resources/webcontent/en_CA/rate_guide_ca.pdf"
     static let purolatorSource = "https://www.purolator.com/en/resources-support/how-package/packaging-solutions-supplies"
     static let purolatorBoxSource = "https://ferniechamber.com/visitor-information-centre/package-pickup-and-dropoff-in-fernie-bc/"
@@ -69,7 +86,7 @@ enum CarrierPackaging {
     static func supplies(for carrier: ShippingCarrier, catalog: [PackageOption]) -> [CarrierSupply] {
         switch carrier {
         case .canadaPost:
-            return catalog.filter { $0.carrier == carrier.rawValue }.map(CarrierSupply.init(package:)) + canadaPostBoxes
+            return flatRateBoxes + catalog.filter { $0.carrier == carrier.rawValue && !isFlatRate($0.id) }.map(CarrierSupply.init(package:)) + canadaPostBoxes
         case .ups: return ups
         case .purolator: return purolator
         }
@@ -177,6 +194,16 @@ struct CanadaPostCategories: View {
                         .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22))
                     }
                     .buttonStyle(.plain)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Flat-rate boxes").font(.title2.bold())
+                    Text("Postage included · within Canada · up to 5 kg.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(CarrierPackaging.flatRatePaddingAdvice).font(.subheadline)
+                }
+                ForEach(CarrierPackaging.flatRateBoxes) { supply in
+                    CarrierSupplyCard(supply: supply, color: .red, object: object,
+                                      padding: padding, preview: preview)
                 }
             }
             .padding(24)
@@ -490,6 +517,10 @@ private struct CarrierSupplyCard: View {
                                        kind: ShippingPostage.kind(for: package.id))
             }
             Text(supply.sizeLabel).font(.title3.monospacedDigit())
+            if CarrierPackaging.isFlatRate(supply.id),
+               let price = ShippingPostage.estimate(kind: ShippingPostage.kind(for: supply.id), country: "CA", grams: 1, documents: false) {
+                Text(price.formatted(.currency(code: "CAD"))).font(.title3.bold()).foregroundStyle(.green)
+            }
             Text(supply.note).font(.caption).foregroundStyle(.secondary)
             if let package = supply.package, let object,
                let fit = FitCalculator.assess(object: object, package: package.dimensions, padding: padding) {

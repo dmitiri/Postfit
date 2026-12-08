@@ -6,22 +6,19 @@ import UIKit
 private let savedMeasurementsAccent = Color(red: 0, green: 0.77, blue: 0.94)
 
 private enum SavedMeasurementsFilter: String, CaseIterable, Identifiable {
-    case all = "All"
-    case custom = "Custom"
-    case canadaPost = "Canada Post"
-    case purolator = "Purolator"
-    case ups = "UPS"
-    case pinned = "Pinned"
+    case recents = "Recents"
+    case ready = "Ready for Shipping"
+    case inTransit = "In Transit"
+    case delivered = "Delivered"
 
     var id: String { rawValue }
 
-    var carrier: SavedMeasurementCarrier? {
+    var status: SavedShippingStatus? {
         switch self {
-        case .custom: .custom
-        case .canadaPost: .canadaPost
-        case .purolator: .purolator
-        case .ups: .ups
-        case .all, .pinned: nil
+        case .recents: nil
+        case .ready: .ready
+        case .inTransit: .inTransit
+        case .delivered: .delivered
         }
     }
 }
@@ -61,7 +58,7 @@ struct SavedMeasurementsView: View {
     @State private var actionToastToken = UUID()
     @State private var deletedMeasurement: SavedMeasurement?
     @State private var showManualAdd = false
-    @State private var selectedFilter: SavedMeasurementsFilter = .all
+    @State private var selectedFilter: SavedMeasurementsFilter = .recents
     @State private var sort: SavedMeasurementsSort = .recent
     @State private var unit: SavedMeasurementsUnit = .centimetres
 
@@ -73,14 +70,11 @@ struct SavedMeasurementsView: View {
         }
 
         let filteredItems = searchResults.filter { item in
-            switch selectedFilter {
-            case .all: true
-            case .pinned: item.pinned
-            default: item.savedCarrier == selectedFilter.carrier
-            }
+            selectedFilter.status.map { item.status == $0 } ?? true
         }
 
         return filteredItems.sorted { lhs, rhs in
+            if sort == .recent { return lhs.date > rhs.date }
             if lhs.pinned != rhs.pinned { return lhs.pinned }
 
             switch sort {
@@ -325,6 +319,7 @@ private struct SavedMeasurementsControls: View {
                     ForEach(SavedMeasurementsFilter.allCases) { filter in
                         Button(filter.rawValue) {
                             selectedFilter = filter
+                            if filter == .recents { sort = .recent }
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(selectedFilter == filter ? .black : .white.opacity(0.7))
@@ -416,6 +411,7 @@ private struct SavedMeasurementsList: View {
                         },
                         updateStatus: { savedMeasurements.updateStatus(item, to: $0) },
                         updateWeight: { savedMeasurements.updateWeight(item, grams: $0) },
+                        updateService: { savedMeasurements.updateService(item, to: $0) },
                         addTracking: { addTracking(item) },
                         unit: unit
                     )
@@ -518,9 +514,11 @@ private struct SavedMeasurementCard: View {
     let useMeasurement: () -> Void
     let updateStatus: (SavedShippingStatus) -> Void
     let updateWeight: (Double?) -> Void
+    let updateService: (String) -> Void
     let addTracking: () -> Void
     let unit: SavedMeasurementsUnit
 
+    @State private var showingServices = false
     @State private var editingWeight = false
     @State private var weightText = ""
     @AppStorage("shipping.destinationCountry") private var destinationCountry = "CA"
@@ -571,6 +569,9 @@ private struct SavedMeasurementCard: View {
                 }
                 .accessibilityLabel("Carrier: \(item.savedCarrier.rawValue)")
 
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
                 Menu {
                     Picker("Shipping status", selection: Binding(
                         get: { item.status },
@@ -585,39 +586,65 @@ private struct SavedMeasurementCard: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(statusColor)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .frame(minHeight: 36)
                         .background(statusColor.opacity(0.15), in: Capsule())
                 }
                 .accessibilityLabel("Shipping status: \(item.status.rawValue)")
                 .accessibilityHint("Change the status manually")
+                Button("Preview", systemImage: "arkit", action: useMeasurement)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(savedMeasurementsAccent.opacity(0.15), in: Capsule())
+                    .foregroundStyle(savedMeasurementsAccent)
                 Spacer(minLength: 0)
             }
-            Button("Add tracking", systemImage: "shippingbox", action: addTracking)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(savedMeasurementsAccent)
-
-            Divider()
-
-            Button {
-                weightText = item.estimatedWeightGrams.map { $0.formatted(.number.grouping(.never)) } ?? ""
-                editingWeight = true
-            } label: {
-                Label(item.estimatedWeightGrams.map { "Estimated packed weight: \($0.formatted()) g" }
-                      ?? "Add estimated packed weight", systemImage: "scalemass")
+            HStack(spacing: 12) {
+                Button("Add tracking", systemImage: "shippingbox", action: addTracking)
+                Spacer(minLength: 0)
+                Button {
+                    weightText = item.estimatedWeightGrams.map { $0.formatted(.number.grouping(.never)) } ?? ""
+                    editingWeight = true
+                } label: {
+                    Label(item.estimatedWeightGrams.map { "Est. weight: \($0.formatted()) g" }
+                          ?? "Est. parcel weight", systemImage: "scalemass")
+                }
             }
-            .font(.subheadline)
+            .font(.caption.weight(.semibold))
             .foregroundStyle(savedMeasurementsAccent)
+
+            if postageKind == "Parcel" || estimateCarrier != .canadaPost || selectedFlatRate != nil {
+                Button { showingServices = true } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Shipping service").font(.caption).foregroundStyle(.secondary)
+                            Text(selectedFlatRate?.name ?? selectedService).font(.subheadline.weight(.semibold))
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .padding(12)
+                    .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Label(postageKind, systemImage: "envelope").font(.subheadline)
+            }
+
+            ShippingEstimateButton(carrier: estimateCarrier, kind: selectedFlatRate.map { ShippingPostage.kind(for: $0.id) } ?? postageKind,
+                                   initialGrams: item.estimatedWeightGrams,
+                                   packedDimensions: packedSize,
+                                   initialParcelService: selectedService,
+                                   onParcelServiceChange: updateService)
+            Divider()
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Estimated shipping · " + estimateCarrier.rawValue).font(.caption).foregroundStyle(.secondary)
-                Text(costLabel).font(.subheadline.bold()).foregroundStyle(.yellow)
+                Text(costLabel).font(.title3.bold()).foregroundStyle(.green)
                 if item.estimatedWeightGrams != nil {
-                    ShippingEstimateButton(carrier: estimateCarrier,
-                                           kind: postageKind, initialGrams: item.estimatedWeightGrams,
-                                           packedDimensions: Dimensions(length: item.dimensions.length + 2 * item.padding,
-                                                                        width: item.dimensions.width + 2 * item.padding,
-                                                                        height: item.dimensions.height + 2 * item.padding))
-                    if domesticParcel != nil {
+                    if selectedFlatRate != nil {
+                        Text("Postage included · CAD · before tax").font(.caption2).foregroundStyle(.secondary)
+                    } else if domesticParcel != nil {
                         Text("Regular Parcel · Canada-wide base range · tax, fuel and handling extra")
                             .font(.caption2).foregroundStyle(.secondary)
                     } else if domesticPostage != nil {
@@ -626,15 +653,84 @@ private struct SavedMeasurementCard: View {
                     }
                 }
             }
-            Button("Preview", systemImage: "arkit", action: useMeasurement)
-                .buttonStyle(SavedCompactUseButtonStyle())
-                .padding(.top, 4)
         }
         .padding(12)
         .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
             RoundedRectangle(cornerRadius: 16)
-                .stroke(.white.opacity(0.1), lineWidth: 1)
+                .stroke(item.status == .ready ? Color.white.opacity(0.1) : Color.green.opacity(0.75),
+                        lineWidth: item.status == .ready ? 1 : 1.5)
+        }
+        .sheet(isPresented: $showingServices) {
+            NavigationStack {
+                List {
+                    Section("Choose a service (Packaging not included)") {
+                        ForEach(serviceOptions, id: \.self) { service in
+                            Button { updateService(service) } label: {
+                                HStack(alignment: .top, spacing: 12) {
+                                    Image(systemName: selectedService == service ? "largecircle.fill.circle" : "circle")
+                                        .foregroundStyle(savedMeasurementsAccent)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(service).font(.headline).foregroundStyle(.primary)
+                                        Text(serviceDeliveryTime(service))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text(servicePrice(service)).font(.title3.bold()).foregroundStyle(.green)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selectedService == service ? .isSelected : [])
+                        }
+                    }
+                    .listRowBackground(PackagingAppearance.surface)
+                    if estimateCarrier == .canadaPost {
+                        Section {
+                            ForEach(CarrierPackaging.flatRateBoxes) { supply in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Button { updateService(supply.id) } label: {
+                                        HStack(alignment: .top, spacing: 12) {
+                                            Image(systemName: selectedService == supply.id ? "largecircle.fill.circle" : "circle")
+                                                .foregroundStyle(savedMeasurementsAccent)
+                                            VStack(alignment: .leading, spacing: 6) {
+                                                Text(supply.name).font(.headline)
+                                                Text(supply.sizeLabel).font(.subheadline)
+                                                Text("Postage included · up to 5 kg").font(.caption).foregroundStyle(.secondary)
+                                                Text(servicePrice(supply.id)).font(.title3.bold()).foregroundStyle(.green)
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!flatRateFits(supply))
+                                    if !flatRateFits(supply) {
+                                        Text("Requires a Canadian destination, a fitting item and packed weight up to 5 kg.")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    NavigationLink("Preview box") {
+                                        SupplyCameraDetails(supply: supply, carrier: .canadaPost)
+                                            .padding()
+                                            .background(PackagingAppearance.background)
+                                            .navigationTitle(supply.name)
+                                    }
+                                }
+                                .padding(.vertical, 8)
+                            }
+                        } header: {
+                            Text("Flat-rate boxes · Postage included")
+                        } footer: {
+                            Text(CarrierPackaging.flatRatePaddingAdvice)
+                        }
+                        .listRowBackground(PackagingAppearance.surface)
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background(PackagingAppearance.background)
+                .navigationTitle("Shipping service")
+                .toolbar { ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showingServices = false }
+                } }
+            }
         }
         .alert("Estimated packed weight", isPresented: $editingWeight) {
             TextField("Weight in grams", text: $weightText)
@@ -695,6 +791,66 @@ private struct SavedMeasurementCard: View {
         ShippingCarrier(rawValue: item.savedCarrier.rawValue) ?? .canadaPost
     }
 
+    private var packedSize: Dimensions {
+        Dimensions(length: item.dimensions.length + 2 * item.padding,
+                   width: item.dimensions.width + 2 * item.padding,
+                   height: item.dimensions.height + 2 * item.padding)
+    }
+
+    private func serviceDeliveryTime(_ service: String) -> String {
+        switch service {
+        case "Regular Parcel": "1–2 weeks"
+        case "Expedited Parcel": "3 days–1 week"
+        case "Xpresspost": "1–3 days"
+        case "Priority": "Overnight–1 day"
+        default: "Delivery timing depends on the shipping route."
+        }
+    }
+
+    private var serviceOptions: [String] {
+        switch estimateCarrier {
+        case .canadaPost: ["Regular Parcel", "Expedited Parcel", "Xpresspost", "Priority"]
+        case .ups: ["UPS Standard", "UPS Expedited", "UPS Express"]
+        case .purolator: ["Purolator Ground", "Purolator Express"]
+        }
+    }
+
+    private func flatRateFits(_ supply: CarrierSupply) -> Bool {
+        guard destinationCountry == "CA", let package = supply.package else { return false }
+        return (item.estimatedWeightGrams ?? 0) <= 5_000 &&
+            FitCalculator.assess(object: item.dimensions, package: package.dimensions, padding: item.padding)?.fits == true
+    }
+
+    private var selectedFlatRate: CarrierSupply? {
+        guard estimateCarrier == .canadaPost else { return nil }
+        return CarrierPackaging.flatRateBoxes.first { $0.id == item.parcelService }
+    }
+
+    private var selectedService: String {
+        if let box = selectedFlatRate { return box.id }
+        if let service = item.parcelService, serviceOptions.contains(service) { return service }
+        return serviceOptions.first ?? "Choose service"
+    }
+
+    private func servicePrice(_ service: String) -> String {
+        if let supply = CarrierPackaging.flatRateBoxes.first(where: { $0.id == service }) {
+            guard flatRateFits(supply) else { return "Not available for this shipment" }
+            let amount = ShippingPostage.estimate(kind: ShippingPostage.kind(for: service),
+                country: "CA", grams: item.estimatedWeightGrams ?? 1, documents: false)
+            return amount.map { $0.formatted(.currency(code: "CAD")) } ?? "Check packed weight"
+        }
+        guard let grams = item.estimatedWeightGrams else { return "Enter weight first" }
+        if estimateCarrier == .canadaPost, service == "Regular Parcel", destinationCountry == "CA" {
+            return DomesticParcelEstimate.estimate(grams: grams, length: packedSize.length,
+                                                   width: packedSize.width, height: packedSize.height)?.label
+                ?? "No estimate for this size or weight"
+        }
+        return DemoShippingEstimate.label(service: service, country: destinationCountry,
+                                          grams: grams, size: packedSize)
+            ?? "Check packed size and weight"
+
+    }
+
     private var domesticPostage: Double? {
         guard estimateCarrier == .canadaPost, destinationCountry == "CA",
               let grams = item.estimatedWeightGrams else { return nil }
@@ -703,7 +859,7 @@ private struct SavedMeasurementCard: View {
 
     private var domesticParcel: DomesticParcelEstimate.Estimate? {
         guard estimateCarrier == .canadaPost, destinationCountry == "CA",
-              postageKind == "Parcel", let grams = item.estimatedWeightGrams else { return nil }
+              postageKind == "Parcel", selectedService == "Regular Parcel", let grams = item.estimatedWeightGrams else { return nil }
         return DomesticParcelEstimate.estimate(
             grams: grams,
             length: item.dimensions.length + 2 * item.padding,
@@ -713,9 +869,11 @@ private struct SavedMeasurementCard: View {
     }
 
     private var costLabel: String {
+        if let box = selectedFlatRate { return servicePrice(box.id) }
         guard item.estimatedWeightGrams != nil else { return "Enter weight first to see an estimate" }
         if let amount = domesticPostage { return "Around " + amount.formatted(.currency(code: "CAD")) }
         if let estimate = domesticParcel { return estimate.label }
+        if postageKind == "Parcel" || estimateCarrier != .canadaPost || selectedFlatRate != nil { return servicePrice(selectedService) }
         return "No offline estimate for this shipment"
     }
 

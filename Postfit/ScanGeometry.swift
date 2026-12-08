@@ -15,6 +15,149 @@ nonisolated public struct ItemFootprint: Hashable, Sendable {
     /// The four footprint corners on the surface.
     public let corners: [SIMD3<Float>]
     public let pointCount: Int
+    public var surfacePoints: [SIMD3<Float>] = []
+}
+
+nonisolated public enum ItemMeasurementOutcome: Hashable, Sendable {
+    case measured(ItemFootprint)
+    /// Nothing stands above the surface near the reticle.
+    case noItemNearReticle
+    /// Something is there, but too few depth points describe it.
+    case insufficientPoints(count: Int)
+}
+
+/// Turns world-space depth points into item dimensions. Contains no ARKit types so it runs anywhere.
+nonisolated public struct ItemMeasurer: Sendable {
+    public var planeTolerance: Float
+    public var seedSearchRadius: Float
+    public var minimumClusterPointCount: Int
+    public var heightPercentile: Double
+    public var clusterer: PointClusterer
+
+    public init(
+        planeTolerance: Float = MeasurementPolicy.planeToleranceM,
+        seedSearchRadius: Float = MeasurementPolicy.seedSearchRadiusM,
+        minimumClusterPointCount: Int = MeasurementPolicy.minimumClusterPointCount,
+        heightPercentile: Double = MeasurementPolicy.heightPercentile,
+        clusterer: PointClusterer = PointClusterer()
+    ) {
+        self.planeTolerance = planeTolerance
+        self.seedSearchRadius = seedSearchRadius
+        self.minimumClusterPointCount = minimumClusterPointCount
+        self.heightPercentile = heightPercentile
+        self.clusterer = clusterer
+    }
+
+    /// Measures the item under `seed`, a point on the surface where the reticle lands.
+    public func measure(points: [SIMD3<Float>], on plane: SurfacePlane, near seed: SIMD3<Float>, isolatedObject: Bool = false) -> ItemMeasurementOutcome {
+        let raised = points.filter { plane.height(of: $0) > planeTolerance }
+        guard !raised.isEmpty else { return .noItemNearReticle }
+
+        let seedFlat = plane.flatten(seed)
+        let clusters = isolatedObject ? [Array(raised.indices)] : clusterer.clusters(of: raised)
+        let candidates = clusters.compactMap { members -> (members: [Int], distance: Float)? in
+            // Ignore tiny fragments before selecting the object, rather than allowing
+            // a small nearby patch to win and hide a valid cluster behind it.
+            guard members.count >= minimumClusterPointCount else { return nil }
+            let distance = members.reduce(Float.greatestFiniteMagnitude) { nearest, index in
+                min(nearest, simd_distance(plane.flatten(raised[index]), seedFlat))
+            }
+            return isolatedObject || distance <= seedSearchRadius ? (members, distance) : nil
+        }
+        // Prefer a footprint containing the aim point. Thin objects may have depth
+        // only along their edges, so nearest-point distance alone selects fragments.
+        func containsSeed(_ members: [Int]) -> Bool {
+            guard let rectangle = OrientedRectangle.minimumArea(enclosing: members.map { plane.flatten(raised[$0]) }) else { return false }
+            let offset = seedFlat - rectangle.center
+            return abs(simd_dot(offset, rectangle.lengthAxis)) <= rectangle.length / 2
+                && abs(simd_dot(offset, rectangle.widthAxis)) <= rectangle.width / 2
+        }
+        guard let chosen = candidates.min(by: { lhs, rhs in
+            let leftContains = containsSeed(lhs.members), rightContains = containsSeed(rhs.members)
+            if leftContains != rightContains { return leftContains }
+            return lhs.distance == rhs.distance ? lhs.members.count > rhs.members.count : lhs.distance < rhs.distance
+        }) else {
+            return .noItemNearReticle
+        }
+        guard chosen.members.count >= minimumClusterPointCount else {
+            return .insufficientPoints(count: chosen.members.count)
+        }
+
+        let clusterPoints = chosen.members.map { raised[$0] }
+        let flatPoints = clusterPoints.map(plane.flatten)
+        guard let rectangle = OrientedRectangle.minimumArea(enclosing: flatPoints),
+              let heightM = Statistics.percentile(clusterPoints.map(plane.height(of:)), heightPercentile)
+        else {
+            return .insufficientPoints(count: chosen.members.count)
+        }
+
+        let toCentimetres = MeasurementPolicy.centimetresPerMetre
+        let dimensions = ScanDimensions(
+            length: Double(rectangle.length) * toCentimetres,
+            width: Double(rectangle.width) * toCentimetres,
+            height: Double(heightM) * toCentimetres
+        )
+        return .measured(
+            ItemFootprint(
+                dimensions: dimensions,
+                center: plane.worldPoint(rectangle.center),
+                lengthDirection: plane.worldDirection(rectangle.lengthAxis),
+                widthDirection: plane.worldDirection(rectangle.widthAxis),
+                upDirection: plane.normal,
+                corners: rectangle.corners.map { plane.worldPoint($0) },
+                pointCount: clusterPoints.count,
+                surfacePoints: stride(from: 0, to: clusterPoints.count, by: max(1, clusterPoints.count / 600)).map { clusterPoints[$0] }
+            )
+        )
+    }
+}
+
+import Foundation
+
+/// The owned home for every tuning value in the depth measurement pipeline.
+nonisolated public enum MeasurementPolicy {
+    /// Points this close to the detected surface are treated as the surface, not the item.
+    /// Large enough to absorb LiDAR noise on a table, small enough to keep thin items.
+    public static let planeToleranceM: Float = 0.01
+
+    /// Grid cell size used to decide which points touch. Points in neighbouring cells join one cluster.
+    public static let clusterVoxelSizeM: Float = 0.02
+
+    /// The item cluster must come within this horizontal distance of the reticle point.
+    public static let seedSearchRadiusM: Float = 0.12
+
+    /// Clusters with fewer points are treated as noise rather than an item.
+    public static let minimumClusterPointCount = 40
+
+    /// Height is read at this percentile of point heights so a few stray high points are ignored.
+    public static let heightPercentile = 0.95
+
+    /// Points further than this from the camera are too noisy to measure with.
+    public static let maximumDepthM: Float = 2.5
+
+    public static let centimetresPerMetre: Double = 100
+
+    /// Number of recent frames combined into one smoothed measurement.
+    public static let smoothingWindowFrameCount = 12
+
+    /// The largest change across the window, on any axis, still considered steady.
+    /// Real LiDAR readings wobble by about a centimetre even when the phone is still,
+    /// so a tighter value never settles on a real device.
+    public static let stabilityToleranceCm = 1.5
+
+    /// Consecutive steady frames required before the measurement locks, about half a second.
+    public static let requiredStableFrameCount = 10
+
+    /// A spread above this multiple of the stability tolerance prompts people to hold steady.
+    public static let unsteadySpreadMultiple = 2.0
+}
+
+/// The owned thresholds for describing measurement quality to people.
+nonisolated public enum MeasurementQualityPolicy {
+    public static let goodMaximumSpreadCm = 0.5
+    public static let fairMaximumSpreadCm = 1.0
+    public static let goodMinimumPointCount = 400
+    public static let fairMinimumPointCount = 120
 }
 
 import Foundation
@@ -117,6 +260,119 @@ nonisolated enum ConvexHull {
 }
 
 import Foundation
+import simd
+
+/// Groups points into connected clusters using a voxel grid.
+///
+/// Two points belong to the same cluster when a chain of occupied neighbouring cells joins them.
+/// This separates the item from other objects nearby that do not touch it.
+nonisolated public struct PointClusterer: Sendable {
+    public let voxelSize: Float
+
+    public init(voxelSize: Float = MeasurementPolicy.clusterVoxelSizeM) {
+        self.voxelSize = voxelSize
+    }
+
+    /// Returns clusters as arrays of indices into `points`, largest first.
+    public func clusters(of points: [SIMD3<Float>]) -> [[Int]] {
+        var cells: [VoxelKey: [Int]] = [:]
+        for (index, point) in points.enumerated() {
+            cells[key(for: point), default: []].append(index)
+        }
+
+        var visited: Set<VoxelKey> = []
+        var clusters: [[Int]] = []
+        for start in cells.keys where !visited.contains(start) {
+            var members: [Int] = []
+            var queue = [start]
+            visited.insert(start)
+            while let cell = queue.popLast() {
+                members += cells[cell] ?? []
+                for neighbour in cell.neighbours where cells[neighbour] != nil && !visited.contains(neighbour) {
+                    visited.insert(neighbour)
+                    queue.append(neighbour)
+                }
+            }
+            clusters.append(members.sorted())
+        }
+        return clusters.sorted { $0.count == $1.count ? $0[0] < $1[0] : $0.count > $1.count }
+    }
+
+    private func key(for point: SIMD3<Float>) -> VoxelKey {
+        VoxelKey(
+            x: Int((point.x / voxelSize).rounded(.down)),
+            y: Int((point.y / voxelSize).rounded(.down)),
+            z: Int((point.z / voxelSize).rounded(.down))
+        )
+    }
+}
+
+nonisolated struct VoxelKey: Hashable, Sendable {
+    let x: Int
+    let y: Int
+    let z: Int
+
+    /// The 26 cells sharing a face, edge or corner with this one.
+    var neighbours: [VoxelKey] {
+        var result: [VoxelKey] = []
+        result.reserveCapacity(26)
+        for dx in -1...1 {
+            for dy in -1...1 {
+                for dz in -1...1 where dx != 0 || dy != 0 || dz != 0 {
+                    result.append(VoxelKey(x: x + dx, y: y + dy, z: z + dz))
+                }
+            }
+        }
+        return result
+    }
+}
+
+import Foundation
+import simd
+
+/// An infinite flat surface in world space, such as the table an item sits on.
+nonisolated public struct SurfacePlane: Hashable, Sendable {
+    public let origin: SIMD3<Float>
+    /// Unit normal pointing away from the surface, towards the item.
+    public let normal: SIMD3<Float>
+    /// Two unit directions lying in the plane, used for flat 2D coordinates.
+    public let basisU: SIMD3<Float>
+    public let basisV: SIMD3<Float>
+
+    public init(origin: SIMD3<Float>, normal: SIMD3<Float>) {
+        let unitNormal = simd_normalize(normal)
+        // Any axis not parallel to the normal gives a stable in-plane direction.
+        let reference: SIMD3<Float> = abs(unitNormal.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+        let u = simd_normalize(simd_cross(reference, unitNormal))
+        self.origin = origin
+        self.normal = unitNormal
+        self.basisU = u
+        self.basisV = simd_cross(unitNormal, u)
+    }
+
+    /// Signed distance above the surface. Negative values lie below it.
+    public func height(of point: SIMD3<Float>) -> Float {
+        simd_dot(point - origin, normal)
+    }
+
+    /// Flat coordinates of the point's shadow on the surface.
+    public func flatten(_ point: SIMD3<Float>) -> SIMD2<Float> {
+        let offset = point - origin
+        return SIMD2(simd_dot(offset, basisU), simd_dot(offset, basisV))
+    }
+
+    /// The world position of flat coordinates lifted to the given height.
+    public func worldPoint(_ flat: SIMD2<Float>, height: Float = 0) -> SIMD3<Float> {
+        origin + basisU * flat.x + basisV * flat.y + normal * height
+    }
+
+    /// A world direction lying in the plane for a flat direction.
+    public func worldDirection(_ flat: SIMD2<Float>) -> SIMD3<Float> {
+        simd_normalize(basisU * flat.x + basisV * flat.y)
+    }
+}
+
+import Foundation
 
 /// One of the three named extents of a box-shaped volume.
 nonisolated public enum DimensionAxis: String, CaseIterable, Codable, Sendable {
@@ -206,6 +462,113 @@ nonisolated public struct ScanDimensions: Codable, Hashable, Sendable {
 
 import Foundation
 
+/// How trustworthy a measurement looks, in words people can act on.
+nonisolated public enum MeasurementQuality: String, Codable, Hashable, Sendable, CaseIterable {
+    case good
+    case fair
+    case low
+
+    public static func assess(spreadCm: Double, pointCount: Int) -> MeasurementQuality {
+        if spreadCm <= MeasurementQualityPolicy.goodMaximumSpreadCm,
+           pointCount >= MeasurementQualityPolicy.goodMinimumPointCount {
+            return .good
+        }
+        if spreadCm <= MeasurementQualityPolicy.fairMaximumSpreadCm,
+           pointCount >= MeasurementQualityPolicy.fairMinimumPointCount {
+            return .fair
+        }
+        return .low
+    }
+}
+
+nonisolated public struct SmoothedMeasurement: Hashable, Sendable {
+    public let dimensions: ScanDimensions
+    /// The largest range seen on any axis across the window.
+    public let spreadCm: Double
+    public let sampleCount: Int
+    /// From 0 to 1, how close the measurement is to locking.
+    public let stabilityProgress: Double
+
+    public var isStable: Bool {
+        stabilityProgress >= 1
+    }
+}
+
+/// Combines per-frame measurements into a steady value and decides when it can lock.
+///
+/// A rolling median is used rather than an average because a single bad frame
+/// (a hand passing through, a reflection) should not drag the result.
+nonisolated public struct MeasurementSmoother: Sendable {
+    public let windowSize: Int
+    public let stabilityToleranceCm: Double
+    public let requiredStableFrames: Int
+
+    private var window: [ScanDimensions] = []
+    private var consecutiveStableFrames = 0
+
+    public init(
+        windowSize: Int = MeasurementPolicy.smoothingWindowFrameCount,
+        stabilityToleranceCm: Double = MeasurementPolicy.stabilityToleranceCm,
+        requiredStableFrames: Int = MeasurementPolicy.requiredStableFrameCount
+    ) {
+        self.windowSize = max(windowSize, 1)
+        self.stabilityToleranceCm = stabilityToleranceCm
+        self.requiredStableFrames = max(requiredStableFrames, 1)
+    }
+
+    public var sampleCount: Int {
+        window.count
+    }
+
+    @discardableResult
+    public mutating func add(_ sample: ScanDimensions) -> SmoothedMeasurement {
+        window.append(Self.normalized(sample))
+        if window.count > windowSize {
+            window.removeFirst(window.count - windowSize)
+        }
+
+        let spread = DimensionAxis.allCases.map { axis in
+            let values = window.map { $0[axis] }
+            return (values.max() ?? 0) - (values.min() ?? 0)
+        }.max() ?? 0
+
+        let windowIsFull = window.count == windowSize
+        if windowIsFull && spread <= stabilityToleranceCm {
+            consecutiveStableFrames += 1
+        } else {
+            consecutiveStableFrames = 0
+        }
+
+        let median = ScanDimensions(
+            length: Statistics.median(window.map(\.length)) ?? 0,
+            width: Statistics.median(window.map(\.width)) ?? 0,
+            height: Statistics.median(window.map(\.height)) ?? 0
+        )
+        return SmoothedMeasurement(
+            dimensions: median,
+            spreadCm: spread,
+            sampleCount: window.count,
+            stabilityProgress: min(Double(consecutiveStableFrames) / Double(requiredStableFrames), 1)
+        )
+    }
+
+    public mutating func reset() {
+        window.removeAll()
+        consecutiveStableFrames = 0
+    }
+
+    /// Footprint sides can swap between frames as the rectangle fit rotates, so length is always the longer one.
+    static func normalized(_ sample: ScanDimensions) -> ScanDimensions {
+        ScanDimensions(
+            length: max(sample.length, sample.width),
+            width: min(sample.length, sample.width),
+            height: sample.height
+        )
+    }
+}
+
+import Foundation
+
 nonisolated public enum Statistics {
     /// Nearest-rank percentile. `fraction` runs from 0 to 1.
     public static func percentile<Value: BinaryFloatingPoint>(_ values: [Value], _ fraction: Double) -> Value? {
@@ -231,61 +594,3 @@ nonisolated enum ScanFocus {
                width: size.width * 0.84, height: size.height * 0.54)
     }
 }
-
-#if os(iOS)
-/// Combines per-frame measurements and decides when the size is steady enough to lock.
-///
-/// Each frame is measured independently, so one bad frame (a hand in view, a reflection) can't
-/// leak into the next. The result is the per-axis median of the most recent frames, and it locks
-/// only when those frames agree, rather than on the first frame that produced a number.
-nonisolated struct MeasurementFusion {
-    static let requiredFrames = 5
-    static let windowSize = 7
-
-    private(set) var samples: [FrameMeasurement] = []
-
-    mutating func add(_ sample: FrameMeasurement) {
-        samples.append(sample)
-        if samples.count > Self.windowSize { samples.removeFirst(samples.count - Self.windowSize) }
-    }
-
-    /// The most recent frames that a decision is based on.
-    private var recent: ArraySlice<FrameMeasurement> { samples.suffix(Self.requiredFrames) }
-
-    /// Steady when every axis of the recent frames sits within about a centimetre, or 4% on big items.
-    var isSteady: Bool {
-        guard recent.count >= Self.requiredFrames else { return false }
-        return DimensionAxis.allCases.allSatisfy { axis in
-            let values = recent.map { $0.footprint.dimensions[axis] }
-            guard let low = values.min(), let high = values.max(), let middle = Statistics.median(values) else { return false }
-            return high - low <= max(0.8, middle * 0.04)
-        }
-    }
-
-    var progress: Double {
-        guard !samples.isEmpty else { return 0 }
-        let counted = Double(min(samples.count, Self.requiredFrames)) / Double(Self.requiredFrames)
-        return isSteady ? 1 : min(0.9, counted)
-    }
-
-    /// Median size of the recent frames, posed like the frame closest to that median.
-    var estimate: FrameMeasurement? {
-        guard !samples.isEmpty else { return nil }
-        let window = Array(recent)
-        let median = ScanDimensions(
-            length: Statistics.median(window.map(\.footprint.dimensions.length)) ?? 0,
-            width: Statistics.median(window.map(\.footprint.dimensions.width)) ?? 0,
-            height: Statistics.median(window.map(\.footprint.dimensions.height)) ?? 0)
-        func distance(_ sample: FrameMeasurement) -> Double {
-            DimensionAxis.allCases.reduce(0) { $0 + abs(sample.footprint.dimensions[$1] - median[$1]) }
-        }
-        guard let closest = window.min(by: { distance($0) < distance($1) }) else { return nil }
-        let pose = closest.footprint
-        let footprint = ItemFootprint(dimensions: median, center: pose.center,
-                                      lengthDirection: pose.lengthDirection, widthDirection: pose.widthDirection,
-                                      upDirection: pose.upDirection, corners: pose.corners, pointCount: pose.pointCount)
-        return FrameMeasurement(footprint: footprint, surfaceY: closest.surfaceY, anchor: closest.anchor,
-                                outline: closest.outline, flat: window.filter(\.flat).count * 2 > window.count)
-    }
-}
-#endif

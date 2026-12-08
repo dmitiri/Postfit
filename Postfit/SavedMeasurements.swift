@@ -28,6 +28,7 @@ struct SavedMeasurement: Codable, Identifiable {
     var isPinned: Bool?
     var estimatedWeightGrams: Double?
     var shippingStatus: SavedShippingStatus?
+    var parcelService: String?
 
     var status: SavedShippingStatus { shippingStatus ?? .ready }
 
@@ -86,11 +87,16 @@ struct SavedMeasurement: Codable, Identifiable {
     @discardableResult func updateCarrier(_ item: SavedMeasurement, to carrier: SavedMeasurementCarrier) -> Bool {
         update(item) { savedItem in
             savedItem.carrier = carrier
+            savedItem.parcelService = nil
         }
     }
 
     @discardableResult func updateStatus(_ item: SavedMeasurement, to status: SavedShippingStatus) -> Bool {
         update(item) { $0.shippingStatus = status }
+    }
+
+    @discardableResult func updateService(_ item: SavedMeasurement, to service: String) -> Bool {
+        update(item) { $0.parcelService = service }
     }
 
     @discardableResult func updateWeight(_ item: SavedMeasurement, grams: Double?) -> Bool {
@@ -113,7 +119,8 @@ struct SavedMeasurement: Codable, Identifiable {
                 dimensions: item.dimensions,
                 padding: item.padding,
                 carrier: item.savedCarrier,
-                estimatedWeightGrams: item.estimatedWeightGrams
+                estimatedWeightGrams: item.estimatedWeightGrams,
+                parcelService: item.parcelService
             )
         ] + items)
     }

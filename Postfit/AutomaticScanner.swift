@@ -2,73 +2,74 @@
 import ARKit
 import RealityKit
 import Observation
-import UIKit
 
-/// Drives a LiDAR scan: find the item under the aim point, measure it over several frames,
-/// and lock a steady result with a box drawn around it.
 @MainActor @Observable final class AutomaticScanner {
-    enum Stage {
-        /// Looking for an item.
-        case surface
-        /// An item is outlined and about to be measured.
-        case object
-        /// Collecting frames until the size is steady.
-        case measuring
-        case result
-    }
-
+    enum Stage { case surface, object, measuring, result }
     var stage: Stage = .surface
-    var message = "Point at an item on a table or the floor. Tap to choose it."
+    var message = "Point at an object to scan. Tap to choose it."
+    var ready = false
     var progress = 0.0
     var reading: Dimensions?
-    /// The item was too flat for LiDAR, so its thickness is nominal.
-    var flatItem = false
+    var quality = ""
+    @ObservationIgnored private var dragState = BoxDragState()
+    @ObservationIgnored private var placementOffset = SIMD3<Float>.zero
     var failed = false
     var carrier = ShippingCarrier.canadaPost
-    /// Packaging catalog and padding per side (cm) used to choose the box drawn around the item.
-    var packages: [PackageOption] = []
-    var padding = 0.5
-    /// Packages the scanned item fits in, best first.
-    private(set) var boxOptions: [BoxRecommendation] = []
-    private(set) var selectedBoxID: String?
-    var recommendation: BoxRecommendation? {
-        boxOptions.first { $0.id == selectedBoxID } ?? boxOptions.first
-    }
     var targetPoint: CGPoint?
-    /// Whether an item outline is showing; the points themselves are read every frame by the view.
-    var showsOutline = false
-    @ObservationIgnored private var outlinePoints: [SIMD3<Float>] = []
-    @ObservationIgnored private var outlineUpdatedAt = Date.distantPast
-
+    var edgePoints: [CGPoint] = []
+    var objectBoundary: [CGPoint] = []
+    var identifyingObject = false
+    @ObservationIgnored private var outlining = false
+    @ObservationIgnored private var lastOutlineTime: TimeInterval = -1
+    @ObservationIgnored private var lastObjectTime: TimeInterval = -1
+    @ObservationIgnored private var depthSupport: SIMD3<Float>?
+    @ObservationIgnored private var measurementLocked = false
+    @ObservationIgnored private var tappedPoint: CGPoint?
+    @ObservationIgnored private var lockedTarget: SIMD3<Float>?
+    @ObservationIgnored private var measurementID = UUID()
     @ObservationIgnored weak var view: ARView?
     @ObservationIgnored private var processor: DepthFrameProcessor?
+    @ObservationIgnored private var support: SurfacePlane?
+    @ObservationIgnored private var candidate: SIMD3<Float>?
+    @ObservationIgnored private var outline: AnchorEntity?
     @ObservationIgnored private var generation = UUID()
-    @ObservationIgnored private var measurementID = UUID()
-    /// Where the person tapped, in normalised screen coordinates. Nil aims at the centre.
-    @ObservationIgnored private var tappedPoint: CGPoint?
-    @ObservationIgnored private var lastCandidate: ScanDimensions?
-    @ObservationIgnored private var steadyCandidates = 0
-    @ObservationIgnored private var fusion = MeasurementFusion()
+    @ObservationIgnored private var suspended = false
+    @ObservationIgnored private var supportSearchStartedAt = Date()
+    @ObservationIgnored private var estimatedSupport: SIMD3<Float>?
+    @ObservationIgnored private var stableSurfaceID: UUID?
+    @ObservationIgnored private var stableAimCount = 0
     @ObservationIgnored private var measuringSince = Date()
-    @ObservationIgnored private var lastMeasuredAt = Date()
     @ObservationIgnored private var resultFootprint: ItemFootprint?
-    /// Pinned at the world origin; `boxHolder` is the child that's positioned and dragged.
-    /// (Moving an `AnchorEntity(world:)` itself stacks positions on its anchoring point.)
-    @ObservationIgnored private var boxAnchor: AnchorEntity?
-    @ObservationIgnored private var boxHolder: Entity?
-    @ObservationIgnored private var placementOffset = SIMD3<Float>.zero
-    @ObservationIgnored private var dragState = BoxDragState()
-    @ObservationIgnored private var measurementLocked = false
 
     static var supported: Bool {
-        ARWorldTrackingConfiguration.isSupported && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
+        ARWorldTrackingConfiguration.isSupported &&
+        ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     }
 
-    // MARK: Session
-
     func start(in view: ARView) {
+        supportSearchStartedAt = Date()
+        suspended = false
+        measurementLocked = false
+        objectBoundary = []
+        lastObjectTime = -1
+        depthSupport = nil
         self.view = view
-        clearScan()
+        stage = .surface
+        stableSurfaceID = nil
+        stableAimCount = 0
+        resultFootprint = nil
+        tappedPoint = nil
+        targetPoint = nil
+        lockedTarget = nil
+        support = nil
+        candidate = nil
+        reading = nil
+        progress = 0
+        ready = false
+        failed = false
+        outline?.removeFromParent()
+        outline = nil
+        message = "Point at an object to scan. Tap to choose it."
         let processor = DepthFrameProcessor()
         self.processor = processor
         let generation = UUID()
@@ -79,9 +80,10 @@ import UIKit
                 self.apply(update)
             }
         }
+        processor.stopMeasuring()
         view.session.delegateQueue = processor.queue
         view.session.delegate = processor
-        let configuration = ARWorldTrackingConfiguration()
+        let configuration = SurfaceTracking.configuration(horizontalOnly: true)
         configuration.planeDetection = [.horizontal]
         configuration.isAutoFocusEnabled = true
         configuration.frameSemantics = [.sceneDepth]
@@ -89,313 +91,444 @@ import UIKit
             configuration.frameSemantics.insert(.smoothedSceneDepth)
         }
         view.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
-        aim()
+    }
+
+    func suspend() {
+        guard !suspended else { return }
+        suspended = true
+        processor?.stopMeasuring()
+        view?.session.pause()
+    }
+
+    func resume() {
+        guard let view else { return }
+        guard processor != nil else { start(in: view); return }
+        guard suspended else { return }
+        suspended = false
+        if let configuration = view.session.configuration {
+            view.session.run(configuration)
+        }
+        if stage != .result {
+            targetObject(at: CGPoint(x: view.bounds.midX, y: view.bounds.midY))
+        }
     }
 
     func stop() {
         generation = UUID()
-        processor?.stop()
+        processor?.stopMeasuring()
         view?.session.pause()
         view?.session.delegate = nil
         processor = nil
+        ready = false
     }
 
     func reset() {
+        placementOffset = .zero
         stop()
+        outline?.removeFromParent()
+        outline = nil
+        support = nil
+        candidate = nil
+        reading = nil
+        progress = 0
+        failed = false
+        stage = .surface
+        message = "Point at an object to scan. Tap to choose it."
         if let view { start(in: view) }
     }
 
-    private func clearScan() {
-        boxAnchor?.removeFromParent()
-        boxAnchor = nil
-        boxHolder = nil
-        placementOffset = .zero
-        dragState = BoxDragState()
-        resultFootprint = nil
-        measurementLocked = false
-        tappedPoint = nil
-        targetPoint = nil
-        clearOutline()
-        reading = nil
-        flatItem = false
-        boxOptions = []
-        selectedBoxID = nil
-        progress = 0
-        failed = false
-        fusion = MeasurementFusion()
-        lastCandidate = nil
-        steadyCandidates = 0
-        stage = .surface
-        message = "Point at an item on a table or the floor. Tap to choose it."
-    }
-
-    // MARK: Aiming
-
     @objc func targetObject(_ gesture: UITapGestureRecognizer) {
-        guard let view else { return }
+        guard let view, !failed else { return }
         targetObject(at: gesture.location(in: view))
     }
 
     @objc func holdObject(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let view else { return }
+        guard gesture.state == .began, let view, !failed else { return }
         targetObject(at: gesture.location(in: view))
     }
 
     private func targetObject(at point: CGPoint) {
-        guard stage != .result, !failed, let view, ScanFocus.rect(in: view.bounds.size).contains(point) else { return }
+        supportSearchStartedAt = Date()
+        guard stage != .result else { return }
+        objectBoundary = []
+        lastObjectTime = -1
+        depthSupport = nil
+        measurementLocked = false
+        guard let view else { return }
+        guard ScanFocus.rect(in: view.bounds.size).contains(point) else { return }
         tappedPoint = CGPoint(x: point.x / max(1, view.bounds.width), y: point.y / max(1, view.bounds.height))
         targetPoint = point
-        fusion = MeasurementFusion()
-        lastCandidate = nil
-        steadyCandidates = 0
+        lockedTarget = nil
+        measurementID = UUID()
+        processor?.stopMeasuring()
+        outline?.removeFromParent()
+        outline = nil
+        reading = nil
+        resultFootprint = nil
         progress = 0
-        boxAnchor?.removeFromParent()
-        boxAnchor = nil
-        boxHolder = nil
-        clearOutline()
+        stableAimCount = 0
+        support = nil
+        stableSurfaceID = nil
         stage = .surface
-        message = "Finding the item you tapped…"
-        aim()
+        message = "Scanning selected object…"
+        updateAim()
     }
 
-    /// Called regularly by the view. Keeps the aim point current and recovers a stalled scan.
+    private func beginMeasurement(at point: SIMD3<Float>, normal: SIMD3<Float>) {
+        measurementID = UUID()
+        lockedTarget = point
+        processor?.startMeasuring(at: point, normal: normal, focused: tappedPoint != nil, measurementID: measurementID, viewport: view?.bounds.size ?? .zero, orientation: view?.window?.windowScene?.interfaceOrientation ?? .portrait)
+    }
+
     func updateAim() {
-        switch stage {
-        case .surface, .object:
-            aim()
-        case .measuring:
-            // A scan that stops producing readings goes back to looking, instead of hanging.
-            if Date().timeIntervalSince(lastMeasuredAt) > 4 {
-                restartAiming(message: "Lost the item. Keep it centred and in view.")
-            } else if Date().timeIntervalSince(measuringSince) > 7, fusion.samples.count >= 3 {
-                finish()
-            }
-        case .result:
-            break
+        guard !suspended else { return }
+        updateObjectBoundary()
+        // Object outlines replace scene-wide depth dots.
+        edgePoints = []
+        if let view, let lockedTarget {
+            targetPoint = view.project(lockedTarget)
         }
-    }
-
-    private func aim() {
-        guard let view else { return }
-        let screen = tappedPoint ?? CGPoint(x: 0.5, y: 0.5)
-        if tappedPoint != nil { targetPoint = CGPoint(x: screen.x * view.bounds.width, y: screen.y * view.bounds.height) }
-        processor?.aim(at: imagePoint(forScreen: screen) ?? CGPoint(x: 0.5, y: 0.5))
-    }
-
-    private func restartAiming(message: String) {
-        fusion = MeasurementFusion()
-        lastCandidate = nil
-        steadyCandidates = 0
-        progress = 0
-        boxAnchor?.removeFromParent()
-        boxAnchor = nil
-        boxHolder = nil
-        clearOutline()
-        stage = .surface
-        self.message = message
-        aim()
-    }
-
-    // MARK: Frames
-
-    private func apply(_ update: FrameUpdate) {
-        guard stage != .result, !measurementLocked else { return }
-        if let environment = update.environment {
-            message = environment.message
-            if environment == .failed {
-                failed = true
-                stop()
-            }
+        if stage == .measuring, reading == nil, Date().timeIntervalSince(measuringSince) > 8 {
+            processor?.stopMeasuring()
+            stage = .surface
+            stableAimCount = 0
+            support = nil
+        }
+        guard !failed, stage == .surface || stage == .object, let view else { return }
+        ready = false
+        candidate = nil
+        if let guidance = SurfaceTracking.guidance(in: view) {
+            message = guidance
+            stableAimCount = 0
             return
         }
-        switch stage {
-        case .surface, .object:
-            guard update.measurementID == nil else { return }
-            switch update.analysis {
-            case .measured(let measurement):
-                setOutline(measurement.outline)
-                // Two agreeing frames in a row means the aim is on one item, not passing over things.
-                let size = measurement.footprint.dimensions
-                if let last = lastCandidate,
-                   DimensionAxis.allCases.allSatisfy({ abs(size[$0] - last[$0]) <= max(1.5, last[$0] * 0.2) }) {
-                    steadyCandidates += 1
+        let center = tappedPoint.map { CGPoint(x: $0.x * view.bounds.width, y: $0.y * view.bounds.height) }
+            ?? CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        if tappedPoint != nil { targetPoint = center }
+        guard let frame = view.session.currentFrame, frame.timestamp - lastObjectTime < 1.5 else {
+            message = "Looking for your item. Centre it or tap it."
+            return
+        }
+        if stage == .surface {
+            // Search multiple rings around the target without asking the user to select a surface.
+            var hits: [ARRaycastResult] = []
+            let offsets = [CGPoint(x: -0.2, y: 0), CGPoint(x: 0.2, y: 0),
+                           CGPoint(x: -0.15, y: 0.2), CGPoint(x: 0.15, y: 0.2),
+                           CGPoint(x: -0.15, y: -0.2), CGPoint(x: 0.15, y: -0.2),
+                           CGPoint(x: -0.08, y: 0.08), CGPoint(x: 0.08, y: 0.08),
+                           CGPoint(x: -0.32, y: 0), CGPoint(x: 0.32, y: 0),
+                           CGPoint(x: 0, y: 0.32), CGPoint(x: 0, y: -0.32)]
+            for offset in offsets {
+                let point = CGPoint(x: min(view.bounds.width - 1, max(1, center.x + view.bounds.width * offset.x)),
+                                    y: min(view.bounds.height - 1, max(1, center.y + view.bounds.height * offset.y)))
+                hits += view.raycast(from: point,
+                                     allowing: .existingPlaneGeometry, alignment: .horizontal)
+            }
+            let candidates = hits.filter { hit in
+                guard let plane = hit.anchor as? ARPlaneAnchor,
+                      plane.extent.x * plane.extent.z >= 0.06,
+                      let camera = view.session.currentFrame?.camera.transform.columns.3 else { return false }
+                let distance = simd_distance(camera, hit.worldTransform.columns.3)
+                return distance < MeasurementPolicy.maximumDepthM && hit.worldTransform.columns.3.y < camera.y - 0.15
+                    && (plane.classification == .table || plane.classification == .floor || plane.classification == .none)
+            }
+            let hit = candidates.first(where: { ($0.anchor as? ARPlaneAnchor)?.classification == .table })
+                ?? candidates.max(by: { $0.worldTransform.columns.3.y < $1.worldTransform.columns.3.y })
+            // A mapped plane can remain usable even when the object obscures the raycast samples.
+            let mapped = mappedSupport(in: view, at: center)
+            guard let plane = mapped ?? (hit?.anchor as? ARPlaneAnchor) else {
+                if let estimated = depthSupport ?? meshSupport(in: view, around: center) {
+                    if let previous = estimatedSupport, abs(previous.y - estimated.y) < 0.008 {
+                        stableAimCount += 1
+                    } else { stableAimCount = 1 }
+                    estimatedSupport = estimated
+                    if stableAimCount >= 4 {
+                        support = SurfacePlane(origin: estimated, normal: [0, 1, 0])
+                        stage = .object
+                        stableAimCount = 0
+                    }
                 } else {
-                    steadyCandidates = 1
+                    stableAimCount = 0
+                    estimatedSupport = nil
                 }
-                lastCandidate = size
+                message = Date().timeIntervalSince(supportSearchStartedAt) > 8
+                    ? "Table depth is unclear. Try a slight side angle, or use Points in Measure."
+                    : "Object found. Locating the surface beneath it…"
+                return
+            }
+            if stableSurfaceID == plane.identifier { stableAimCount += 1 }
+            else { stableSurfaceID = plane.identifier; stableAimCount = 1 }
+            let p = plane.transform * SIMD4<Float>(plane.center.x, plane.center.y, plane.center.z, 1)
+            candidate = SIMD3(p.x, p.y, p.z)
+            ready = true
+            message = "Preparing scan…"
+            if stableAimCount >= 4 {
+                support = SurfacePlane(origin: SIMD3(p.x, p.y, p.z), normal: [0, 1, 0])
                 stage = .object
-                message = "Item found. Hold steady…"
-                if steadyCandidates >= 2 { beginMeasuring(with: measurement) }
-            case .problem(let problem):
-                fadeOutline()
-                steadyCandidates = 0
-                lastCandidate = nil
-                stage = .surface
-                message = problem.message
+                stableAimCount = 0
             }
-        case .measuring:
-            guard update.measurementID == measurementID else { return }
-            switch update.analysis {
-            case .measured(let measurement):
-                lastMeasuredAt = Date()
-                setOutline(measurement.outline)
-                fusion.add(measurement)
-                progress = fusion.progress
-                message = "Measuring… hold steady and keep the whole item in view."
-                if let estimate = fusion.estimate { draw(estimate.footprint) }
-                if fusion.isSteady { finish() }
-            case .problem(let problem):
-                fadeOutline()
-                message = problem.message
+        } else if let support, let ray = view.ray(through: center) {
+            // Project through the object onto the selected table; never use the object's top as its base.
+            let denominator = simd_dot(ray.direction, support.normal)
+            guard abs(denominator) > 0.05 else { return }
+            let distance = simd_dot(support.origin - ray.origin, support.normal) / denominator
+            guard distance > 0.1, distance < MeasurementPolicy.maximumDepthM else {
+                message = "Move closer and look down at the object."
+                return
             }
-        case .result:
-            break
+            candidate = ray.origin + ray.direction * distance
+            ready = true
+            message = "Keep the object centered and hold steady."
+            stableAimCount += 1
+            if stableAimCount >= 2 {
+                reading = nil
+                progress = 0
+                stage = .measuring
+                ready = false
+                measuringSince = Date()
+                beginMeasurement(at: ray.origin + ray.direction * distance, normal: support.normal)
+            }
         }
     }
 
-    private func beginMeasuring(with measurement: FrameMeasurement) {
-        measurementID = UUID()
-        fusion = MeasurementFusion()
-        fusion.add(measurement)
-        progress = fusion.progress
-        measuringSince = Date()
-        lastMeasuredAt = Date()
-        stage = .measuring
-        message = "Measuring… hold steady and keep the whole item in view."
-        draw(measurement.footprint)
-        processor?.measure(anchor: measurement.anchor, surfaceY: measurement.surfaceY, id: measurementID)
+    // Depth discontinuities are edge candidates, not semantic object recognition.
+    // Project through world space so the dots follow the camera's actual orientation.
+    private func updateDepthEdges() {
+        guard stage != .result, let view, let frame = view.session.currentFrame,
+              case .normal = frame.camera.trackingState,
+              let data = frame.sceneDepth ?? frame.smoothedSceneDepth,
+              let confidence = data.confidenceMap else { edgePoints = []; return }
+        let depth = data.depthMap
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        CVPixelBufferLockBaseAddress(confidence, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(depth, .readOnly)
+            CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+        }
+        guard let base = CVPixelBufferGetBaseAddress(depth),
+              let confidenceBase = CVPixelBufferGetBaseAddress(confidence) else { edgePoints = []; return }
+        let width = CVPixelBufferGetWidth(depth), height = CVPixelBufferGetHeight(depth)
+        let rowBytes = CVPixelBufferGetBytesPerRow(depth)
+        let confidenceBytes = CVPixelBufferGetBytesPerRow(confidence)
+        let intrinsics = frame.camera.intrinsics
+        let sx = Float(width) / Float(frame.camera.imageResolution.width)
+        let sy = Float(height) / Float(frame.camera.imageResolution.height)
+        var dots: [CGPoint] = []
+        for v in stride(from: 2, to: height - 2, by: 3) {
+            let row = base.advanced(by: v * rowBytes).assumingMemoryBound(to: Float.self)
+            let below = base.advanced(by: (v + 2) * rowBytes).assumingMemoryBound(to: Float.self)
+            let quality = confidenceBase.advanced(by: v * confidenceBytes).assumingMemoryBound(to: UInt8.self)
+            let belowQuality = confidenceBase.advanced(by: (v + 2) * confidenceBytes).assumingMemoryBound(to: UInt8.self)
+            for u in stride(from: 2, to: width - 2, by: 3) {
+                let d = row[u]
+                guard quality[u] >= 1, d.isFinite, d > 0.1, d < MeasurementPolicy.maximumDepthM else { continue }
+                let threshold = max(Float(0.008), d * 0.012)
+                let horizontal = quality[u + 2] >= 1 && row[u + 2].isFinite && row[u + 2] > d + threshold
+                let vertical = belowQuality[u] >= 1 && below[u].isFinite && below[u] > d + threshold
+                guard horizontal || vertical else { continue }
+                let x = (Float(u) - intrinsics[2][0] * sx) * d / (intrinsics[0][0] * sx)
+                let y = (Float(v) - intrinsics[2][1] * sy) * d / (intrinsics[1][1] * sy)
+                let world = frame.camera.transform * SIMD4<Float>(x, -y, -d, 1)
+                if let screen = view.project(SIMD3(world.x, world.y, world.z)), ScanFocus.rect(in: view.bounds.size).contains(screen) {
+                    dots.append(screen)
+                }
+            }
+        }
+        edgePoints = dots
     }
 
-    private func finish() {
-        guard let estimate = fusion.estimate else { return }
-        let size = estimate.footprint.dimensions
-        // Round up to the nearest millimetre; for packing, a hair too big beats too small.
-        func up(_ value: Double) -> Double { (value * 10).rounded(.up) / 10 }
-        let dimensions = Dimensions(length: up(size.length), width: up(size.width), height: up(max(size.height, 0.1)))
-        guard dimensions.valid else { return }
-        processor?.stop()
-        reading = dimensions
-        flatItem = estimate.flat
-        resultFootprint = estimate.footprint
-        clearOutline()
-        progress = 1
-        stage = .result
-        measurementLocked = true
-        updateBoxes()
-        message = estimate.flat
-            ? "Flat item. LiDAR can't measure thickness this thin, so check it with a ruler."
-            : fusion.isSteady
-                ? "Your item fits in the box shown. Change the box or save."
-                : "Best estimate. Check the box covers your item, then save."
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    private func meshSupport(in view: ARView, around center: CGPoint) -> SIMD3<Float>? {
+        guard let frame = view.session.currentFrame else { return nil }
+        var samples: [SIMD3<Float>] = []
+        for offset in [CGPoint(x: -0.28, y: -0.15), CGPoint(x: 0.28, y: -0.15),
+                       CGPoint(x: -0.28, y: 0.18), CGPoint(x: 0.28, y: 0.18),
+                       CGPoint(x: 0, y: 0.25), CGPoint(x: 0, y: -0.25)] {
+            let screen = CGPoint(x: center.x + offset.x * view.bounds.width,
+                                 y: center.y + offset.y * view.bounds.height)
+            guard view.bounds.contains(screen),
+                  let hit = view.raycast(from: screen, allowing: .estimatedPlane, alignment: .horizontal).first else { continue }
+            let p = hit.worldTransform.columns.3
+            guard p.y < frame.camera.transform.columns.3.y - 0.15,
+                  simd_distance(p, frame.camera.transform.columns.3) < MeasurementPolicy.maximumDepthM else { continue }
+            samples.append(SIMD3(p.x, p.y, p.z))
+        }
+        // Require a broad, level patch, not one guessed hit or the object's narrow top.
+        let groups = samples.map { sample in samples.filter { abs($0.y - sample.y) < 0.008 } }
+        guard let group = groups.max(by: { $0.count < $1.count }), group.count >= 4,
+              let first = group.first,
+              group.contains(where: { simd_distance($0, first) > 0.20 }) else { return nil }
+        return group.reduce(SIMD3<Float>.zero, +) / Float(group.count)
     }
 
-    // MARK: Result
+    private func updateObjectBoundary() {
+        guard stage != .result, !measurementLocked, !failed, let view, let frame = view.session.currentFrame,
+              case .normal = frame.camera.trackingState else { return }
+        if frame.timestamp - lastObjectTime > 1.5 { objectBoundary = [] }
+        guard !outlining, frame.timestamp - lastOutlineTime > 0.6 else { return }
+        outlining = true
+        identifyingObject = true
+        lastOutlineTime = frame.timestamp
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        let size = view.bounds.size
+        guard size.width > 0, size.height > 0 else { outlining = false; identifyingObject = false; return }
+        let transform = frame.displayTransform(for: orientation, viewportSize: size)
+        let screen = lockedTarget.flatMap { view.project($0) }.map {
+            CGPoint(x: $0.x / size.width, y: $0.y / size.height)
+        } ?? tappedPoint ?? CGPoint(x: 0.5, y: 0.5)
+        let work = ObjectOutlineFrame(frame: frame, imageTarget: screen.applying(transform.inverted()),
+                                      improvedSupport: UserDefaults.standard.bool(forKey: "scanner.improvedSupport"))
+        let token = generation
+        let targetToken = measurementID
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { work.detect() }.value
+            guard let self else { return }
+            self.outlining = false
+            self.identifyingObject = false
+            guard self.generation == token, self.measurementID == targetToken, !self.measurementLocked else { return }
+            guard let result else { self.objectBoundary = []; self.lastObjectTime = -1; self.depthSupport = nil; return }
+            // This contour belongs to the captured frame, so expire it rather than
+            // leaving an old screen-space outline attached to a moving camera.
+            guard let now = self.view?.session.currentFrame,
+                  now.timestamp - frame.timestamp < 1.5 else { self.objectBoundary = []; return }
+            guard self.stage != .result else { self.objectBoundary = []; return }
+            self.objectBoundary = result.edgeSegments.map {
+                let point = $0.applying(transform)
+                return CGPoint(x: point.x * size.width, y: point.y * size.height)
+            }
+            self.depthSupport = result.supportOrigin
+            self.lastObjectTime = frame.timestamp
+        }
+    }
+
+    private func mappedSupport(in view: ARView, at point: CGPoint) -> ARPlaneAnchor? {
+        guard let frame = view.session.currentFrame, let ray = view.ray(through: point),
+              abs(ray.direction.y) > 0.05 else { return nil }
+        let candidates = frame.anchors.compactMap { $0 as? ARPlaneAnchor }.filter { plane in
+            guard plane.alignment == .horizontal,
+                  plane.extent.x * plane.extent.z >= 0.06,
+                  plane.classification == .table || plane.classification == .floor || plane.classification == .none else { return false }
+            let center = plane.transform * SIMD4<Float>(plane.center.x, plane.center.y, plane.center.z, 1)
+            guard center.y < ray.origin.y - 0.15 else { return false }
+            let distance = (center.y - ray.origin.y) / ray.direction.y
+            guard distance > 0.1, distance < MeasurementPolicy.maximumDepthM else { return false }
+            let intersection = ray.origin + distance * ray.direction
+            let local = simd_inverse(plane.transform) * SIMD4<Float>(intersection.x, intersection.y, intersection.z, 1)
+            // Bound extrapolation to a small margin around the measured extent.
+            return abs(local.x - plane.center.x) <= plane.extent.x / 2 + 0.05
+                && abs(local.z - plane.center.z) <= plane.extent.z / 2 + 0.05
+        }
+        return candidates.first(where: { $0.identifier == stableSurfaceID })
+            ?? candidates.first(where: { $0.classification == .table })
+            ?? candidates.max(by: { $0.transform.columns.3.y < $1.transform.columns.3.y })
+    }
+
+    func advance() {
+        updateAim()
+        guard ready, let candidate else { return }
+        if stage == .surface {
+            support = SurfacePlane(origin: candidate, normal: [0, 1, 0])
+            stage = .object
+            ready = false
+        } else if stage == .object, let support {
+            reading = nil
+            progress = 0
+            stage = .measuring
+            measuringSince = Date()
+            ready = false
+            message = "Measuring the object… Keep its top and sides visible."
+            beginMeasurement(at: candidate, normal: support.normal)
+        }
+    }
+
+    private func apply(_ update: FrameUpdate) {
+        guard !suspended else { return }
+        if case .failed = update.state {
+            stop()
+            reading = nil
+            progress = 0
+            outline?.removeFromParent()
+            outline = nil
+            failed = true
+            ready = false
+            message = "Camera session interrupted. Reset to scan again."
+            return
+        }
+        guard !measurementLocked, (stage == .measuring || stage == .result), update.measurementID == measurementID else { return }
+        switch update.state {
+        case .measuring(let smoothed, let footprint, let quality):
+            // Keep size, centre and orientation from one coherent observation.
+            let d = footprint.dimensions
+            let dimensions = Dimensions(length: d.length, width: d.width, height: d.height)
+            guard dimensions.valid else { return }
+            reading = dimensions
+            progress = smoothed.stabilityProgress
+            self.quality = quality.rawValue.capitalized
+            // A valid depth measurement is immediately usable. Stability is not a UI gate.
+            resultFootprint = footprint
+            stage = .result
+            objectBoundary = []
+            edgePoints = []
+            draw(footprint)
+            // Freeze the accepted dimensions and world anchor while camera tracking continues.
+            lockMeasurement()
+        case .measuringWithoutReading:
+            if reading != nil {
+                message = update.guidance?.message ?? "Last estimate shown. Check the box covers your whole item."
+                return
+            }
+            resultFootprint = nil
+            progress = 0
+            reading = nil
+            outline?.removeFromParent()
+            outline = nil
+            message = update.guidance?.message ?? "Object found. Gathering depth measurements…"
+        default: break
+        }
+    }
 
     func lockMeasurement() {
+        objectBoundary = []
         measurementLocked = true
-        processor?.stop()
-        if stage == .result { message = "Adjust the box to cover your item, then save." }
+        processor?.stopMeasuring()
+        message = "Adjust the box to cover your item, then save."
     }
 
     func adjust(to dimensions: Dimensions) {
         guard dimensions.valid else { return }
         lockMeasurement()
         reading = dimensions
-        updateBoxes()
+        if let resultFootprint { draw(resultFootprint) }
     }
 
-    /// Re-chooses packaging after the carrier, catalog or padding changes.
     func refreshTint() {
-        if stage == .result { updateBoxes() }
-    }
-
-    func selectBox(_ id: String) {
-        selectedBoxID = id
-        if let resultFootprint { draw(resultFootprint) }
-    }
-
-    private func updateBoxes() {
-        guard let reading else { return }
-        boxOptions = BoxRecommendation.options(for: reading, carrier: carrier, packages: packages, padding: padding)
-        if !boxOptions.contains(where: { $0.id == selectedBoxID }) { selectedBoxID = boxOptions.first?.id }
-        if let resultFootprint { draw(resultFootprint) }
+        if stage == .result { lockMeasurement() }
     }
 
     @objc func moveBox(_ gesture: UIPanGestureRecognizer) {
-        guard stage == .result, let view, let boxHolder, let resultFootprint else { return }
+        guard stage == .result, let view, let outline, let resultFootprint else { return }
         if gesture.state == .began { lockMeasurement() }
-        if let position = dragState.position(for: gesture, in: view, current: boxHolder.position(relativeTo: nil)) {
+        if let position = dragState.position(for: gesture, in: view, current: outline.position(relativeTo: nil)) {
             placementOffset = position - resultFootprint.center
-            boxHolder.setPosition(position, relativeTo: nil)
+            outline.setPosition(position, relativeTo: nil)
         }
     }
 
     private func draw(_ footprint: ItemFootprint) {
         guard let view else { return }
-        boxAnchor?.removeFromParent()
-        let anchor = AnchorEntity(world: .zero)
-        let holder = Entity()
-        holder.position = footprint.center + placementOffset
-        anchor.addChild(holder)
+        outline?.removeFromParent()
+        let anchor = AnchorEntity(world: footprint.center + placementOffset)
         let box = Entity()
-        // Columns are the box's x (length), y (up) and z (width) axes; z = x × y keeps it right-handed.
+        // Construct a right-handed orientation; the footprint's width sign does not affect size.
         box.orientation = simd_quatf(simd_float3x3(
             footprint.lengthDirection, footprint.upDirection,
-            simd_cross(footprint.lengthDirection, footprint.upDirection)))
-        let size = footprint.dimensions
-        let item = stage == .result ? (reading ?? Dimensions(length: size.length, width: size.width, height: size.height))
-            : Dimensions(length: size.length, width: size.width, height: max(size.height, 0.1))
-        if stage == .result, let recommendation {
-            // The package the item fits in, centred on the item and resting on the table.
-            box.addChild(makePackagingVolume(dimensions: recommendation.placed, carrier: carrier))
-        } else {
-            box.addChild(makePackagingVolume(dimensions: item, carrier: carrier))
-        }
-        holder.addChild(box)
+            simd_cross(footprint.lengthDirection, footprint.upDirection)
+        ))
+        let dimensions = reading ?? Dimensions(length: footprint.dimensions.length,
+                                               width: footprint.dimensions.width, height: footprint.dimensions.height)
+        box.addChild(makePackagingVolume(dimensions: dimensions, carrier: carrier))
+        anchor.addChild(box)
         view.scene.addAnchor(anchor)
-        boxAnchor = anchor
-        boxHolder = holder
-    }
-
-    // MARK: Outline
-
-    private func setOutline(_ points: [SIMD3<Float>]) {
-        guard !points.isEmpty else { return }
-        outlinePoints = points
-        outlineUpdatedAt = Date()
-        showsOutline = true
-    }
-
-    /// One missed frame shouldn't blink the outline; it clears only if the item stays lost.
-    private func fadeOutline() {
-        if Date().timeIntervalSince(outlineUpdatedAt) > 0.8 { clearOutline() }
-    }
-
-    private func clearOutline() {
-        outlinePoints = []
-        showsOutline = false
-    }
-
-    /// The item's outline on screen right now: its edge points projected from the current camera
-    /// pose and wrapped in one smooth shape, so it stays on the item as the phone moves.
-    func outlinePolygon() -> [CGPoint] {
-        guard showsOutline, let view, !outlinePoints.isEmpty else { return [] }
-        let projected = outlinePoints.compactMap { view.project($0) }.map { SIMD2(Float($0.x), Float($0.y)) }
-        return ConvexHull.of(projected).map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) }
-    }
-
-    // MARK: Coordinates
-
-    private var displayTransform: CGAffineTransform? {
-        guard let view, let frame = view.session.currentFrame, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-        let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-        return frame.displayTransform(for: orientation, viewportSize: view.bounds.size)
-    }
-
-    /// Normalised screen point to normalised camera-image point.
-    private func imagePoint(forScreen point: CGPoint) -> CGPoint? {
-        displayTransform.map { point.applying($0.inverted()) }
+        outline = anchor
     }
 }
 #endif

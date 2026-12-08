@@ -34,12 +34,33 @@ enum ShippingPostage {
     }
 }
 
+/// Illustrative demo pricing only. Factors are product-demo assumptions, not carrier tariffs.
+enum DemoShippingEstimate {
+    static func label(service: String, country: String, grams: Double, size: Dimensions) -> String? {
+        guard grams.isFinite, grams > 0, grams <= 30_000, size.valid,
+              ShippingLimits.withinMaximum(size, category: .parcel) else { return nil }
+        let billable = max(grams / 1_000, size.volume / 5_000)
+        guard billable.isFinite, billable <= 70 else { return nil }
+        let factors: [String: Double] = [
+            "Regular Parcel": 1, "Expedited Parcel": 1.15, "Xpresspost": 1.5, "Priority": 2,
+            "UPS Standard": 1.1, "UPS Expedited": 1.45, "UPS Express": 1.9,
+            "Purolator Ground": 1.1, "Purolator Express": 1.65
+        ]
+        guard let factor = factors[service] else { return nil }
+        let routeFactor = country == "CA" ? 1.0 : country == "US" ? 1.8 : 3.0
+        let amount = ((12 + billable * 2.5) * factor * routeFactor).rounded(.up)
+        return "Around " + amount.formatted(.currency(code: "CAD"))
+    }
+}
+
 struct ShippingEstimateButton: View {
     var carrier: ShippingCarrier = .canadaPost
     var kind = "Parcel"
     var compact = false
     var initialGrams: Double? = nil
     var packedDimensions: Dimensions? = nil
+    var initialParcelService = "Regular Parcel"
+    var onParcelServiceChange: ((String) -> Void)? = nil
     @State private var showing = false
 
     var body: some View {
@@ -47,7 +68,7 @@ struct ShippingEstimateButton: View {
             .accessibilityLabel("Shipping location & cost")
             .font(.subheadline)
             .sheet(isPresented: $showing) {
-                ShippingEstimateView(initialCarrier: carrier, initialKind: kind, initialGrams: initialGrams, packedDimensions: packedDimensions)
+                ShippingEstimateView(initialCarrier: carrier, initialKind: kind, initialGrams: initialGrams, packedDimensions: packedDimensions, initialParcelService: initialParcelService, onParcelServiceChange: onParcelServiceChange)
             }
     }
 }
@@ -57,6 +78,9 @@ private struct ShippingEstimateView: View {
     let initialKind: String
     var initialGrams: Double? = nil
     var packedDimensions: Dimensions? = nil
+    var initialParcelService = "Regular Parcel"
+    var onParcelServiceChange: ((String) -> Void)? = nil
+    @State private var parcelService = "Regular Parcel"
     @Environment(\.dismiss) private var dismiss
     @AppStorage("shipping.destinationCountry") private var country = "CA"
     @AppStorage("shipping.originPostal") private var originPostal = ""
@@ -85,9 +109,16 @@ private struct ShippingEstimateView: View {
         return ShippingPostage.estimate(kind: kind, country: country, grams: weight, documents: documents)
     }
     private var parcelEstimate: DomesticParcelEstimate.Estimate? {
-        guard carrier == .canadaPost, country == "CA", kind == "Parcel",
+        guard carrier == .canadaPost, country == "CA", kind == "Parcel", parcelService == "Regular Parcel",
               let size = packedDimensions else { return nil }
         return DomesticParcelEstimate.estimate(grams: weight, length: size.length, width: size.width, height: size.height)
+    }
+    private var demoEstimate: String? {
+        guard published == nil, parcelEstimate == nil, let size = packedDimensions,
+              carrier != .canadaPost || kind == "Parcel" else { return nil }
+        let selected = carrier == .canadaPost ? parcelService
+            : carrier == .ups ? service : initialParcelService
+        return DemoShippingEstimate.label(service: selected, country: country, grams: weight, size: size)
     }
     private var international: Bool { country != "CA" }
     private var fees: String {
@@ -119,6 +150,13 @@ private struct ShippingEstimateView: View {
                             }
                         }
                     }
+                    if carrier == .canadaPost && kind == "Parcel" {
+                        Picker("Service", selection: $parcelService) {
+                            ForEach(["Regular Parcel", "Expedited Parcel", "Xpresspost", "Priority"], id: \.self) {
+                                Text($0).tag($0)
+                            }
+                        }
+                    }
                     if let packedDimensions {
                         LabeledContent("Package size", value: packedDimensions.label)
                         Text("Confirm these are the outside dimensions of your finished package.")
@@ -133,7 +171,7 @@ private struct ShippingEstimateView: View {
                     }
                     if carrier == .ups {
                         Picker("Service", selection: $service) {
-                            ForEach(["Confirm service", "Standard", "Worldwide Expedited", "Worldwide Express", "Other"], id: \.self) {
+                            ForEach(["UPS Standard", "UPS Expedited", "UPS Express"], id: \.self) {
                                 Text($0).tag($0)
                             }
                         }
@@ -142,12 +180,12 @@ private struct ShippingEstimateView: View {
                 Section("Estimated shipping") {
                     if let amount = published {
                         Text("Around " + amount.formatted(.currency(code: "CAD")))
-                            .font(.title2.bold()).foregroundStyle(.yellow)
+                            .font(.title.bold()).foregroundStyle(.green)
                         Text("Published retail postage before tax. Confirm package eligibility.")
                             .font(.caption)
                     } else if let estimate = parcelEstimate {
                         Text(estimate.label)
-                            .font(.title2.bold()).foregroundStyle(.yellow)
+                            .font(.title.bold()).foregroundStyle(.green)
                         Text("Regular Parcel · Canada-wide base-price range")
                             .font(.subheadline)
                         Text("Uses packed dimensions and weight. Route determines the price within this range. Postal codes are saved but do not narrow this offline estimate.")
@@ -156,9 +194,11 @@ private struct ShippingEstimateView: View {
                             .font(.caption)
                         Text("Excludes tax, fuel, handling and optional services. Published table effective July 2, 2025; checked Dec 6, 2026.")
                             .font(.caption).foregroundStyle(.secondary)
+                    } else if let estimate = demoEstimate {
+                        Text(estimate).font(.title.bold()).foregroundStyle(.green)
                     } else {
                         Text(weight > 0 && weight.isFinite ? "Estimate unavailable" : "Enter packed weight first")
-                            .font(.headline).foregroundStyle(.yellow)
+                            .font(.headline).foregroundStyle(.green)
                         Text(unavailableReason).font(.caption)
                     }
                     Text("Estimate only—not a guaranteed total.").font(.caption)
@@ -183,11 +223,14 @@ private struct ShippingEstimateView: View {
             .onAppear {
                 carrier = initialCarrier
                 kind = initialKind
+                parcelService = initialParcelService
+                service = initialCarrier == .ups ? initialParcelService : "UPS Standard"
                 grams = initialGrams.map { $0.formatted(.number.grouping(.never)) } ?? ""
                 showFees = international
             }
+            .onChange(of: parcelService) { _, value in onParcelServiceChange?(value) }
             .onChange(of: country) { _, _ in destinationPostal = ""; showFees = international }
-            .onChange(of: carrier) { _, _ in service = "Confirm service"; showFees = international }
+            .onChange(of: carrier) { _, _ in service = "UPS Standard"; showFees = international }
             .onChange(of: service) { _, _ in showFees = international }
             .alert("Possible charges beyond shipping", isPresented: $showFees) {
                 Button("Got it", role: .cancel) { }
@@ -200,6 +243,7 @@ private struct ShippingEstimateView: View {
             return "Offline prices are currently available for Canada Post only."
         }
         if kind == "Parcel" {
+            if parcelService != "Regular Parcel" { return "An offline rate table for " + parcelService + " is not available yet. Regular Parcel prices are not used for this service." }
             if international { return "International parcel rates are not included in the offline tables yet." }
             if packedDimensions == nil { return "Add or scan the packed dimensions to calculate a parcel estimate." }
             return "Enter a positive packed weight. This table supports up to 30 kg billable weight, a 200 cm longest side and 300 cm length plus girth. Bulky, light parcels may exceed the billable-weight table."
