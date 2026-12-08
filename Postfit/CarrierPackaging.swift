@@ -69,7 +69,7 @@ enum CarrierPackaging {
     static func supplies(for carrier: ShippingCarrier, catalog: [PackageOption]) -> [CarrierSupply] {
         switch carrier {
         case .canadaPost:
-            return catalog.filter { $0.carrier == carrier.rawValue }.map(CarrierSupply.init(package:))
+            return catalog.filter { $0.carrier == carrier.rawValue }.map(CarrierSupply.init(package:)) + canadaPostBoxes
         case .ups: return ups
         case .purolator: return purolator
         }
@@ -84,6 +84,30 @@ enum CarrierPackaging {
         return CarrierSupply(id: id, name: name, sizeLabel: dimensions.label,
                              note: note, source: source, package: package)
     }
+
+    /// True for Canada Post's prepaid flat-rate boxes, which include postage, as opposed to boxes sold empty.
+    static func isFlatRate(_ id: String) -> Bool { id.hasPrefix("canada-post-flat-rate") }
+
+    // Boxes sold empty at Canada Post (postage extra), from the Canada Post shop product pages, checked 2026-12-08.
+    static let canadaPostShopSource = "https://www.canadapost-postescanada.ca/shop/"
+    static let canadaPostBoxes: [CarrierSupply] = [
+        box("canada-post-mailing-xs", "Mailing box · Extra small", carrier: .canadaPost, sides: [14, 14, 14],
+            source: canadaPostShopSource + "p-242669.jsf", note: "Box only · postage extra. Product #242669."),
+        box("canada-post-mailing-s", "Mailing box · Small", carrier: .canadaPost, sides: [28.6, 22.9, 6.4],
+            source: canadaPostShopSource + "p-242670.jsf", note: "Box only · postage extra. Product #242670."),
+        box("canada-post-mailing-m", "Mailing box · Medium", carrier: .canadaPost, sides: [31.1, 23.5, 13.3],
+            source: canadaPostShopSource + "p-242671.jsf", note: "Box only · postage extra. Product #242671."),
+        box("canada-post-mailing-l", "Mailing box · Large", carrier: .canadaPost, sides: [38.1, 30.5, 9.5],
+            source: canadaPostShopSource + "p-242672.jsf", note: "Box only · postage extra. Product #242672."),
+        box("canada-post-mailing-xl", "Mailing box · Extra large", carrier: .canadaPost, sides: [40, 30.5, 21.6],
+            source: canadaPostShopSource + "p-242673.jsf", note: "Box only · postage extra. Product #242673."),
+        box("canada-post-corrugated-s", "Corrugated box · Small", carrier: .canadaPost, sides: [42, 32, 32],
+            source: canadaPostShopSource + "p-242765.jsf", note: "Box only · postage extra. Sold in packs of 15. Product #242765."),
+        box("canada-post-corrugated-m", "Corrugated box · Medium", carrier: .canadaPost, sides: [46, 38, 32],
+            source: canadaPostShopSource + "p-242769.jsf", note: "Box only · postage extra. Sold in packs of 15. Product #242769."),
+        box("canada-post-corrugated-l", "Corrugated box · Large", carrier: .canadaPost, sides: [46, 46, 40.6],
+            source: canadaPostShopSource + "p-242770.jsf", note: "Box only · postage extra. Sold in packs of 10. Product #242770."),
+    ]
 
     // Rounded metric dimensions from the UPS Canada guide, packaging page 132.
     static let ups: [CarrierSupply] = [
@@ -294,11 +318,21 @@ private struct CanadaPostCategoryDetails: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .glassEffect(.regular, in: .rect(cornerRadius: 22))
                 if category == .parcel {
+                    let supplies = CarrierPackaging.supplies(for: .canadaPost, catalog: packages)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Flat-rate boxes").font(.headline)
-                        Text("Domestic shipments up to 5 kg.").font(.caption).foregroundStyle(.secondary)
+                        Text("Postage included · domestic shipments up to 5 kg.").font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(CarrierPackaging.supplies(for: .canadaPost, catalog: packages)) { supply in
+                    ForEach(supplies.filter { CarrierPackaging.isFlatRate($0.id) }) { supply in
+                        CarrierSupplyCard(supply: supply, color: .red, object: object,
+                                          padding: padding, preview: preview)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Mailing and shipping boxes").font(.headline)
+                        Text("Sold empty at the post office · postage extra.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 8)
+                    ForEach(supplies.filter { !CarrierPackaging.isFlatRate($0.id) }) { supply in
                         CarrierSupplyCard(supply: supply, color: .red, object: object,
                                           padding: padding, preview: preview)
                     }
