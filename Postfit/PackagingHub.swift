@@ -66,16 +66,11 @@ struct CarrierPackagingView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 32) {
-                    Text("Find the right fit, get your parcel ready and keep an eye on it once it ships.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, -12)
-
-                    carriersSection
+                VStack(alignment: .leading, spacing: 30) {
                     FitCheckCard(object: object, padding: padding, candidates: candidates,
                                  packages: packages, boxes: boxes, measure: measure, preview: preview)
+                    quickActions
+                    carriersSection
                     shipmentsSection
                     boxesSection
                     guideSection
@@ -85,9 +80,9 @@ struct CarrierPackagingView: View {
                 .padding(20)
                 .padding(.bottom, 88)
             }
-            .background(PackagingAppearance.background.ignoresSafeArea())
-            .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
+            .background(HubBackground())
             .navigationTitle("Packaging")
+            .navigationSubtitle("Find a fit, pack it and track it")
             .toolbar { ToolbarItem(placement: .topBarTrailing) { ShippingEstimateButton() } }
             .swipeActionsContainer()
             .toast($toast)
@@ -104,23 +99,31 @@ struct CarrierPackagingView: View {
         }
     }
 
+    // MARK: Quick actions
+
+    private var quickActions: some View {
+        GlassEffectContainer(spacing: 16) {
+            HStack(alignment: .top, spacing: 8) {
+                QuickAction(title: "Measure", icon: "ruler") { measure(false) }
+                QuickAction(title: "Check Box", icon: "checkmark.seal") { measure(true) }
+                QuickAction(title: "Track", icon: "location.magnifyingglass") { editingShipment = .blank }
+                QuickAction(title: "Add Box", icon: "plus.square.on.square") { editingBox = .blank }
+            }
+        }
+    }
+
     // MARK: Shipments
 
     private var shipmentsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HubSectionHeader(title: "Shipments") {
+            HubSectionHeader(title: "Shipments", icon: "location.magnifyingglass") {
                 if !shipments.shipments.isEmpty {
                     NavigationLink("See All") { MyShipmentsView(store: shipments) }
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 14) {
-                    Image(systemName: "location.magnifyingglass")
-                        .font(.title2)
-                        .foregroundStyle(PackagingAppearance.brand)
-                        .frame(width: 48, height: 48)
-                        .background(PackagingAppearance.brand.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .accessibilityHidden(true)
+                    HubIcon(systemName: "location.magnifyingglass")
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Track a package").font(.headline)
                         Text(shipments.active.isEmpty
@@ -151,7 +154,7 @@ struct CarrierPackagingView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
-                    .background(PackagingAppearance.surface)
+                    .contentShape(Rectangle())
                     .shipmentSwipeActions(shipment, track: track,
                                           toggleArchive: { shipments.setArchived(shipment, true) },
                                           delete: { pendingDelete = shipment })
@@ -166,7 +169,7 @@ struct CarrierPackagingView: View {
                 .controlSize(.large)
                 .padding(18)
             }
-            .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .hubCard()
         }
     }
 
@@ -174,17 +177,14 @@ struct CarrierPackagingView: View {
 
     private var boxesSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HubSectionHeader(title: "My Boxes") {
+            HubSectionHeader(title: "My Boxes", icon: "shippingbox") {
                 NavigationLink(boxes.boxes.isEmpty ? "Open" : "See All") {
                     MyBoxesView(store: boxes, object: object, padding: padding)
                 }
             }
             if boxes.boxes.isEmpty {
                 HStack(spacing: 14) {
-                    Image(systemName: "shippingbox")
-                        .font(.title2)
-                        .foregroundStyle(PackagingAppearance.brand)
-                        .accessibilityHidden(true)
+                    HubIcon(systemName: "shippingbox")
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Reuse boxes you already have").font(.subheadline.weight(.semibold))
                         Text("Save their inside size and Postfit checks them against your item.")
@@ -198,7 +198,7 @@ struct CarrierPackagingView: View {
                         .buttonStyle(.glass)
                 }
                 .padding(18)
-                .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .hubCard()
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: 12) {
@@ -234,7 +234,7 @@ struct CarrierPackagingView: View {
 
     private var carriersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HubSectionHeader(title: "Browse by Carrier") { EmptyView() }
+            HubSectionHeader(title: "Browse by Carrier", icon: "truck.box") { EmptyView() }
             GlassEffectContainer(spacing: 12) {
                 VStack(spacing: 12) {
                     carrierCards
@@ -264,17 +264,14 @@ struct CarrierPackagingView: View {
 
     private var guideSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HubSectionHeader(title: "Before You Ship") { EmptyView() }
+            HubSectionHeader(title: "Before You Ship", icon: "checklist") { EmptyView() }
             NavigationLink {
                 PackingGuideView(checkPackedBox: { measure(true) })
             } label: {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(PackingTopic.all.enumerated()), id: \.element.id) { index, topic in
                         HStack(spacing: 14) {
-                            Image(systemName: topic.icon)
-                                .foregroundStyle(PackagingAppearance.brand)
-                                .frame(width: 26)
-                                .accessibilityHidden(true)
+                            HubIcon(systemName: topic.icon, size: 36)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(topic.id).font(.subheadline.weight(.semibold))
                                 Text(topic.summary).font(.caption).foregroundStyle(.secondary)
@@ -283,7 +280,7 @@ struct CarrierPackagingView: View {
                         }
                         .padding(.vertical, 10)
                         if index < PackingTopic.all.count - 1 {
-                            Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 40)
+                            Divider().overlay(Color.white.opacity(0.08)).padding(.leading, 50)
                         }
                     }
                     HStack {
@@ -294,8 +291,8 @@ struct CarrierPackagingView: View {
                     .padding(.top, 12)
                 }
                 .padding(18)
-                .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: HubCard.radius, style: .continuous))
+                .hubCard()
             }
             .buttonStyle(.plain)
         }
@@ -304,20 +301,120 @@ struct CarrierPackagingView: View {
 
 // MARK: - Hub pieces
 
+/// Dark base with soft brand-coloured glows, so the Liquid Glass cards have colour to refract.
+private struct HubBackground: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        ZStack {
+            PackagingAppearance.background
+            if contrast != .increased {
+                RadialGradient(colors: [PackagingAppearance.brand.opacity(0.30), .clear],
+                               center: .topLeading, startRadius: 0, endRadius: 460)
+                RadialGradient(colors: [Color.indigo.opacity(0.28), .clear],
+                               center: UnitPoint(x: 1, y: 0.45), startRadius: 0, endRadius: 420)
+                RadialGradient(colors: [PackagingAppearance.brand.opacity(0.12), .clear],
+                               center: .bottomLeading, startRadius: 0, endRadius: 380)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// The Liquid Glass surface shared by Packaging cards. Increase Contrast falls back to a solid surface.
+struct HubCard: ViewModifier {
+    static let radius: CGFloat = 26
+    var radius: CGFloat = HubCard.radius
+    var tint: Color?
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if contrast == .increased {
+            content.background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        } else {
+            content.glassEffect(tint.map { .regular.tint($0.opacity(0.10)) } ?? .regular,
+                                in: .rect(cornerRadius: radius))
+        }
+    }
+}
+
+extension View {
+    func hubCard(radius: CGFloat = HubCard.radius, tint: Color? = nil) -> some View {
+        modifier(HubCard(radius: radius, tint: tint))
+    }
+}
+
 private struct HubSectionHeader<Trailing: View>: View {
     let title: String
+    let icon: String
     @ViewBuilder let trailing: Trailing
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(.title3.weight(.semibold))
+            Label(title, systemImage: icon)
+                .labelStyle(HubHeaderLabelStyle())
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             trailing
                 .font(.subheadline.weight(.semibold))
                 .tint(PackagingAppearance.brand)
         }
+        .padding(.horizontal, 4)
+    }
+}
+
+private struct HubHeaderLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(PackagingAppearance.brand)
+            configuration.title
+                .font(.title3.weight(.bold))
+        }
+    }
+}
+
+/// A tinted rounded-square symbol used at the start of card rows.
+private struct HubIcon: View {
+    let systemName: String
+    var size: CGFloat = 48
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(size > 40 ? .title2 : .body)
+            .foregroundStyle(PackagingAppearance.brand)
+            .frame(width: size, height: size)
+            .background(PackagingAppearance.brand.opacity(0.16),
+                        in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A round Liquid Glass shortcut with a caption, used in the quick action row.
+private struct QuickAction: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+    @ScaledMetric(relativeTo: .title2) private var diameter = 60.0
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.title2)
+                    .foregroundStyle(PackagingAppearance.brand)
+                    .frame(width: diameter, height: diameter)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -336,34 +433,39 @@ private struct FitCheckCard: View {
         if let object {
             let matches = candidates.filter(\.fits)
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Label("Current item", systemImage: "cube.transparent")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(PackagingAppearance.brand)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(PackagingAppearance.brand.opacity(0.16), in: Capsule())
                         Spacer()
-                        Button("Change") { measure(false) }
+                        Button("Change", systemImage: "pencil") { measure(false) }
                             .font(.subheadline.weight(.semibold))
-                            .tint(PackagingAppearance.brand)
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
                     }
                     Text(object.label)
-                        .font(.title2.bold())
+                        .font(.system(.title, design: .rounded).bold())
                         .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.6)
+                        .padding(.top, 4)
                     Text(paddingSummary)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    FitMeter(fitting: matches.count, total: candidates.count)
+                        .padding(.top, 6)
                 }
-                .padding(18)
+                .padding(20)
 
                 Divider().overlay(Color.white.opacity(0.08))
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(matches.isEmpty
-                         ? "No listed box fits"
-                         : "\(matches.count.formatted()) of \(candidates.count.formatted()) options fit by dimensions")
+                    Text(matches.isEmpty ? "No listed box fits" : "Best matches")
                         .font(.subheadline.weight(.semibold))
                     if matches.isEmpty {
                         Text("Try less padding if it's safe, a box of your own, or Canada Post Parcel, which allows much larger packages.")
@@ -376,7 +478,8 @@ private struct FitCheckCard: View {
                         }
                     }
                 }
-                .padding(18)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
 
                 NavigationLink {
                     FitResultsView(object: object, padding: padding, candidates: candidates,
@@ -388,19 +491,14 @@ private struct FitCheckCard: View {
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
-                .padding([.horizontal, .bottom], 18)
+                .padding([.horizontal, .bottom], 20)
             }
-            .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .hubCard(tint: PackagingAppearance.brand)
         } else {
-            VStack(alignment: .leading, spacing: 14) {
-                Image(systemName: "ruler")
-                    .font(.title2)
-                    .foregroundStyle(PackagingAppearance.brand)
-                    .frame(width: 48, height: 48)
-                    .background(PackagingAppearance.brand.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 16) {
+                HubIcon(systemName: "ruler", size: 56)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("What are you shipping?").font(.title3.bold())
+                    Text("What are you shipping?").font(.system(.title2, design: .rounded).bold())
                     Text("Measure your item and Postfit checks it, plus padding, against carrier packaging and your own boxes.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -417,8 +515,8 @@ private struct FitCheckCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .padding(18)
-            .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(20)
+            .hubCard(tint: PackagingAppearance.brand)
         }
     }
 
@@ -431,6 +529,40 @@ private struct FitCheckCard: View {
         return padding > 0
             ? "\(amount) padding per side · needs \(needed.label) of space"
             : "No padding · add some in Measure if your item needs cushioning"
+    }
+}
+
+/// A capsule bar showing how many packaging options fit the current item.
+private struct FitMeter: View {
+    let fitting: Int
+    let total: Int
+
+    private var fraction: Double { total > 0 ? Double(fitting) / Double(total) : 0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(fitting.formatted())
+                    .font(.system(.title3, design: .rounded).bold())
+                    .foregroundStyle(fitting > 0 ? PackagingAppearance.brand : .orange)
+                Text("of \(total.formatted()) options fit by dimensions")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            Capsule()
+                .fill(.white.opacity(0.10))
+                .frame(height: 6)
+                .overlay(alignment: .leading) {
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(fitting > 0 ? PackagingAppearance.brand : .orange)
+                            .frame(width: max(6, proxy.size.width * fraction))
+                    }
+                }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(fitting) of \(total) options fit by dimensions")
     }
 }
 
@@ -485,7 +617,7 @@ private struct BoxTile: View {
         .padding(14)
         .frame(width: 170, alignment: .leading)
         .frame(minHeight: 128, alignment: .topLeading)
-        .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .hubCard(radius: 20)
         .accessibilityElement(children: .combine)
     }
 }
@@ -649,8 +781,7 @@ struct FitResultsView: View {
             .padding(20)
             .padding(.bottom, 88)
         }
-        .background(PackagingAppearance.background.ignoresSafeArea())
-        .toolbarBackground(PackagingAppearance.background, for: .navigationBar)
+        .background(HubBackground())
         .navigationTitle("Packaging Fit")
     }
 
@@ -675,7 +806,7 @@ struct FitResultsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .hubCard()
     }
 
     private func resultSection(_ title: String, note: String, items: [FitCandidate]) -> some View {
@@ -703,7 +834,7 @@ struct FitResultsView: View {
                     }
                 }
             }
-            .background(PackagingAppearance.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .hubCard()
         }
     }
 }

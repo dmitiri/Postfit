@@ -3,6 +3,7 @@ import SwiftUI
 import ARKit
 import RealityKit
 import AVFoundation
+import os
 
 struct PackagePreview: View {
     let package: PackageOption
@@ -67,42 +68,82 @@ struct PackagePreview: View {
     return group
 }
 
-/// A drag translates from a fixed starting pose, avoiding distant ground-ray intersections.
+/// Moves a placed box so it stays under the finger, using only where RealityKit draws it.
+///
+/// Every step compares screen positions from `ARView.project`, which is exactly where the box
+/// appears, so there's no camera-axis or coordinate-space conversion that could send it the wrong
+/// way. The box slides across its own level plane in small capped steps from where it already is,
+/// and never more than `BoxPlaneSolver.maximumDistance` from the camera, so it can't run away.
 @MainActor struct BoxDragState {
-    private var origin: SIMD3<Float>?
-    private var right = SIMD3<Float>(1, 0, 0)
-    private var forward = SIMD3<Float>(0, 0, -1)
-    private var scale: Float = 0.001
+    /// Box's on-screen position minus the finger's, captured when the drag starts.
+    private var screenOffset: CGPoint?
 
     mutating func position(for gesture: UIPanGestureRecognizer, in view: ARView,
                            current: SIMD3<Float>) -> SIMD3<Float>? {
         if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
-            origin = nil
+            screenOffset = nil
             return nil
         }
-        guard let frame = view.session.currentFrame, case .normal = frame.camera.trackingState else {
-            origin = nil
+        let finger = gesture.location(in: view)
+        guard let offset = screenOffset, gesture.state != .began else {
+            if let box = view.project(current) {
+                screenOffset = CGPoint(x: box.x - finger.x, y: box.y - finger.y)
+            }
             return nil
         }
-        if gesture.state == .began {
-            origin = current
-            let camera = frame.camera.transform
-            let axis = SIMD3<Float>(camera.columns.0.x, 0, camera.columns.0.z)
-            guard simd_length(axis) > 0.1 else { origin = nil; return nil }
-            right = simd_normalize(axis)
-            forward = simd_cross(SIMD3<Float>(0, 1, 0), right)
-            let eye = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
-            let depth = min(2, max(0.2, simd_distance(eye, current)))
-            scale = depth / Float(max(view.bounds.width, 1))
-            gesture.setTranslation(.zero, in: view)
+        let goal = CGPoint(x: finger.x + offset.x, y: finger.y + offset.y)
+        return BoxPlaneSolver.position(projectingTo: goal, from: current, in: view)
+    }
+}
+
+/// Screen-to-plane maths built only on `ARView.project`.
+@MainActor enum BoxPlaneSolver {
+    static let maximumDistance: Float = 3
+    private static let nudge: Float = 0.01
+    private static let logger = Logger(subsystem: "com.riodonald.postfit", category: "BoxDrag")
+
+    /// How the box's screen position changes per metre moved along world x and z at `point`.
+    private static func jacobian(at point: SIMD3<Float>, in view: ARView) -> (origin: CGPoint, a: Double, b: Double, c: Double, d: Double)? {
+        guard let origin = view.project(point),
+              let alongX = view.project(point + SIMD3(nudge, 0, 0)),
+              let alongZ = view.project(point + SIMD3(0, 0, nudge)) else { return nil }
+        let scale = Double(nudge)
+        return (origin, Double(alongX.x - origin.x) / scale, Double(alongZ.x - origin.x) / scale,
+                Double(alongX.y - origin.y) / scale, Double(alongZ.y - origin.y) / scale)
+    }
+
+    /// The point on `start`'s level plane that appears at `goal`, reached in small steps.
+    static func position(projectingTo goal: CGPoint, from start: SIMD3<Float>, in view: ARView) -> SIMD3<Float>? {
+        var point = start
+        for _ in 0..<5 {
+            guard let j = jacobian(at: point, in: view) else { return nil }
+            let ex = Double(goal.x - j.origin.x), ey = Double(goal.y - j.origin.y)
+            if ex * ex + ey * ey < 0.25 { break }
+            let determinant = j.a * j.d - j.b * j.c
+            guard abs(determinant) > 1e-6 else { return nil }
+            var step = SIMD2(Float((j.d * ex - j.b * ey) / determinant), Float((-j.c * ex + j.a * ey) / determinant))
+            // Near the horizon a pixel covers metres; small steps keep it from overshooting.
+            let length = simd_length(step)
+            guard length.isFinite else { return nil }
+            if length > 0.15 { step *= 0.15 / length }
+            point.x += step.x
+            point.z += step.y
         }
-        guard let origin else { return nil }
-        let translation = gesture.translation(in: view)
-        var offset = right * Float(translation.x) * scale - forward * Float(translation.y) * scale
-        let distance = simd_length(offset)
-        guard distance.isFinite else { return nil }
-        if distance > 0.75 { offset *= 0.75 / distance }
-        return origin + offset
+        let eye = view.cameraTransform.translation
+        guard simd_distance(point, eye) < maximumDistance else {
+            logger.debug("Drag stopped: target \(simd_distance(point, eye)) m from camera")
+            return nil
+        }
+        return point
+    }
+
+    /// The level direction that moves left-to-right on screen at `point`, as a yaw angle.
+    static func screenRightYaw(at point: SIMD3<Float>, in view: ARView) -> Float? {
+        guard let j = jacobian(at: point, in: view) else { return nil }
+        let determinant = j.a * j.d - j.b * j.c
+        guard abs(determinant) > 1e-6 else { return nil }
+        let x = Float(j.d / determinant), z = Float(-j.c / determinant)
+        return atan2(-z, x)
     }
 }
 
@@ -114,6 +155,9 @@ struct BoxARView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(dimensions: dimensions, message: $message, carrier: carrier) }
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+        // RealityKit draws a grounding shadow on the detected surface, over the camera image. It covers
+        // real items sitting there and flickers as the surface estimate updates, so keep it off.
+        view.renderOptions.insert(.disableGroundingShadows)
         context.coordinator.view = view
         view.session.delegate = context.coordinator
         view.session.run(SurfaceTracking.configuration(horizontalOnly: true))
@@ -148,7 +192,11 @@ struct BoxARView: UIViewRepresentable {
         weak var view: ARView?
         var box: Entity?
         var rotation: Float = 0
+        /// Pinned at the world origin. Moving an `AnchorEntity(world:)` with `setPosition` stacks the new
+        /// position on top of its fixed anchoring point, so the box sank further on every drag update.
         var anchor: AnchorEntity?
+        /// The entity that's actually moved: a plain child of the anchor, so positions mean what they say.
+        var placement: Entity?
         var dragState = BoxDragState()
         var placementHeight: Float?
         var placementRequest: UUID?
@@ -169,18 +217,17 @@ struct BoxARView: UIViewRepresentable {
             guard let view else { return }
             view.scene.anchors.removeAll()
             // Keep the preview level even when an estimated surface is slightly tilted.
-            let anchor = AnchorEntity(world: SIMD3<Float>(p.x, p.y, p.z))
+            let anchor = AnchorEntity(world: .zero)
+            let placement = Entity()
+            placement.position = SIMD3<Float>(p.x, p.y, p.z)
+            anchor.addChild(placement)
             self.anchor = anchor
+            self.placement = placement
             placementHeight = p.y
             view.scene.addAnchor(anchor)
-            // Align the long edge with the camera's horizontal direction at placement.
+            // Align the long edge with the screen's left-to-right direction on the surface.
             // Keep this orientation when changing sizes so comparisons stay in the same pose.
-            if let camera = view.session.currentFrame?.camera.transform {
-                let right = camera.columns.0
-                if right.x * right.x + right.z * right.z > 0.001 {
-                    rotation = atan2(-right.z, right.x)
-                }
-            }
+            if let yaw = BoxPlaneSolver.screenRightYaw(at: SIMD3(p.x, p.y, p.z), in: view) { rotation = yaw }
             rebuildBox()
             message.wrappedValue = ""
         }
@@ -188,6 +235,7 @@ struct BoxARView: UIViewRepresentable {
         func resetPlacement() {
             anchor?.removeFromParent()
             anchor = nil
+            placement = nil
             box = nil
             placementHeight = nil
             dragState = BoxDragState()
@@ -197,13 +245,13 @@ struct BoxARView: UIViewRepresentable {
         }
 
         func rebuildBox() {
-            guard let anchor else { return }
+            guard let placement else { return }
             box?.removeFromParent()
             let x = Float(dimensions.length / 100), y = Float(dimensions.height / 100), z = Float(dimensions.width / 100)
             let box = Entity()
             self.box = box
             box.orientation = simd_quatf(angle: rotation, axis: [0,1,0])
-            anchor.addChild(box)
+            placement.addChild(box)
             box.addChild(makePackagingVolume(dimensions: dimensions, carrier: carrier))
             // Lets a touch be hit-tested against the box, so embedded previews only drag when it's touched.
             box.generateCollisionShapes(recursive: true)
@@ -216,9 +264,9 @@ struct BoxARView: UIViewRepresentable {
             gesture.rotation = 0
         }
         @objc func move(_ gesture: UIPanGestureRecognizer) {
-            guard let view, let anchor else { return }
-            if let position = dragState.position(for: gesture, in: view, current: anchor.position(relativeTo: nil)) {
-                anchor.setPosition(position, relativeTo: nil)
+            guard let view, let placement else { return }
+            if let position = dragState.position(for: gesture, in: view, current: placement.position(relativeTo: nil)) {
+                placement.setPosition(position, relativeTo: nil)
             }
         }
 
@@ -230,13 +278,18 @@ struct BoxARView: UIViewRepresentable {
         /// any other swipe falls through to the page. Full-screen previews keep dragging anywhere.
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer is UIPanGestureRecognizer, let view, isInsideScrollView(view) else { return true }
-            guard let box, let hit = view.entity(at: gestureRecognizer.location(in: view)) else { return false }
-            var entity: Entity? = hit
-            while let current = entity {
-                if current === box { return true }
-                entity = current.parent
+            guard let box, let placement else { return false }
+            let location = gestureRecognizer.location(in: view)
+            if let hit = view.entity(at: location) {
+                var entity: Entity? = hit
+                while let current = entity {
+                    if current === box { return true }
+                    entity = current.parent
+                }
             }
-            return false
+            // Small or distant boxes are hard to hit exactly, so a touch near the box counts too.
+            guard let center = view.project(placement.position(relativeTo: nil)) else { return false }
+            return hypot(location.x - center.x, location.y - center.y) < 80
         }
 
         private func isInsideScrollView(_ view: UIView) -> Bool {

@@ -182,6 +182,9 @@ private struct PointsCamera: UIViewRepresentable {
     let measurement: PointsMeasurement
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+        // RealityKit draws a grounding shadow on the detected surface, over the camera image. It covers
+        // real items sitting there and flickers as the surface estimate updates, so keep it off.
+        view.renderOptions.insert(.disableGroundingShadows)
         measurement.view = view
         view.session.run(SurfaceTracking.configuration())
         return view

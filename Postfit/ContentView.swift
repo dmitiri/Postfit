@@ -63,7 +63,7 @@ struct ContentView: View {
                             showSave = true
                         })
                     } else if automatic {
-                        GuidedScanner(complete: { dimensions in
+                        GuidedScanner(packages: catalog.packages, complete: { dimensions in
                             length = String(dimensions.length)
                             width = String(dimensions.width)
                             height = String(dimensions.height)
@@ -110,13 +110,10 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .padding(4)
-            .background {
-                if tab == "Packaging" || tab == "Saved" {
-                    Capsule().fill(PackagingAppearance.surface)
-                } else {
-                    Capsule().fill(.regularMaterial)
-                }
-            }
+            // Liquid Glass tinted with the app's card grey, plus a faint edge, so the bar stays
+            // distinct from both the dark pages and the camera feed.
+            .glassEffect(.regular.tint(PackagingAppearance.surface.opacity(0.7)), in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1).allowsHitTesting(false))
             .padding(.horizontal, 20)
             .padding(.top, 10)
             .padding(.bottom, 2)
