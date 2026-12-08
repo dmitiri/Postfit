@@ -70,12 +70,15 @@ enum ShippingLimits {
         }
     }
 
-    /// UI review band, not a carrier allowance or a claim about sensor accuracy.
+    /// Testing review band for flat-looking scans, not a carrier allowance.
+    /// Depth estimates alone cannot determine whether a mailer is compressible.
+    /// Eligibility and postage continue to use withinMaximum's 2 cm limit.
     static func needsOversizedThicknessCheck(_ size: Dimensions) -> Bool {
         guard size.valid else { return false }
         let sides = size.axes.sorted(by: >)
         return sides[0] <= 38 && sides[1] <= 27
-            && sides[2] > 2 && sides[2] <= 2.3
+            && sides[2] > 2 && sides[2] <= 4
+            && sides[2] / sides[1] <= 0.30
     }
 
     static func sliderMaximum(_ axis: ShippingAxis, size: Dimensions, category: ShippingCategory) -> Double {

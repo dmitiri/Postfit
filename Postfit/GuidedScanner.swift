@@ -284,7 +284,7 @@ private struct ScanCategoryNotice: View {
     }
     private var needsThicknessCheck: Bool { ShippingLimits.needsOversizedThicknessCheck(size) }
     private var title: String {
-        if needsThicknessCheck { return "Near Oversized limit" }
+        if needsThicknessCheck { return "Oversized?" }
         return switch category {
         case .letter: "Lettermail"
         case .oversized: "Oversized"
@@ -301,7 +301,7 @@ private struct ScanCategoryNotice: View {
                 Text("Based on size").font(.subheadline)
                 Text(title).font(.title2.bold())
                 if needsThicknessCheck {
-                    Text("Check packed thickness").font(.subheadline)
+                    Text("Check thickness · must fit the 2 cm slot").font(.subheadline)
                 }
             }
             Spacer()
@@ -315,7 +315,7 @@ private struct ScanCategoryNotice: View {
             Button("OK", role: .cancel) { }
         } message: {
             if needsThicknessCheck {
-                Text("The scan is slightly above the 2 cm thickness limit. Check the finished package with a ruler, then correct the thickness using Adjust dimensions if needed. Oversized requires no more than 38 × 27 × 2 cm and 500 g packed. If it is truly thicker than 2 cm, use Parcel.")
+                Text("This flat-looking scan may qualify for Oversized, but the camera cannot confirm how much a bubble mailer compresses. Check that the sealed package fits the 2 cm slot, then enter its verified thickness using Adjust dimensions. Oversized requires no more than 38 × 27 × 2 cm and 500 g packed. Until corrected, pricing uses the scanned dimensions. A package that remains thicker than 2 cm needs Parcel.")
             } else {
                 Text((category?.limitsLabel ?? "Exceeds Canada Post domestic parcel size limits.")
                      + "\nSize estimate only. Packed weight and contents still need checking.")
